@@ -1,0 +1,29 @@
+# Option A: File-based users (simple, passwords in this file)
+# users:
+#   alice:
+#     password: "alice_secret"
+#     location: desa_a
+#   bob:
+#     password: "bob_secret"
+#     location: desa_b
+
+# Option B: Database-backed users (passwords encrypted in PostgreSQL)
+# Set env vars: DATABASE_URL and ENCRYPTION_KEY (openssl rand -hex 32)
+# Then manage users via: presensi db add-user <username>
+
+locations:
+  ketos:
+    qr_value: 100786
+    latitude: -8.05003416615755
+    longitude: 110.63794901014303
+    radius: 50
+
+default_location: ketos
+
+settings:
+  idempotent: true
+  dry_run: false
+  max_retries: 3
+  retry_backoff: 2.0
+  throttle_min: 5
+  throttle_max: 10

@@ -1,2 +1,1 @@
-0 6 * * * cd /app && ./presensi kkn >> /app/logs/presensi.log 2>&1
-0 20 * * * cd /app && ./presensi kkn >> /app/logs/presensi.log 2>&1
+0 6 * * * /app/cron-run.sh

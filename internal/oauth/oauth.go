@@ -20,7 +20,20 @@ const (
 	ssoBaseURL   = "https://sso.ugm.ac.id"
 )
 
-var ltRe = regexp.MustCompile(`name="lt"\s+value="([^"]+)"`)
+var valueRe = regexp.MustCompile(`value\s*=\s*"([^"]+)"`)
+
+func inputValue(html, name string) string {
+	re := regexp.MustCompile(`<input[^>]*\s+name\s*=\s*"` + name + `"[^>]*>`)
+	m := re.FindString(html)
+	if m == "" {
+		return ""
+	}
+	vm := valueRe.FindStringSubmatch(m)
+	if len(vm) < 2 {
+		return ""
+	}
+	return vm[1]
+}
 
 type Client struct {
 	http *http.Client
@@ -28,9 +41,26 @@ type Client struct {
 
 func NewClient() *Client {
 	jar, _ := cookiejar.New(nil)
-	return &Client{http: &http.Client{Jar: jar, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	return &Client{http: &http.Client{Jar: jar, CheckRedirect: redirectPolicy}}
+}
+
+func redirectPolicy(req *http.Request, via []*http.Request) error {
+	if req.URL.Scheme != "https" && req.URL.Scheme != "http" {
 		return http.ErrUseLastResponse
-	}}}
+	}
+	if len(via) >= 10 {
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
+
+func (c *Client) doNoRedirect(req *http.Request) (*http.Response, error) {
+	saved := c.http.CheckRedirect
+	c.http.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	defer func() { c.http.CheckRedirect = saved }()
+	return c.http.Do(req)
 }
 
 func (c *Client) Login(username, password string) (string, error) {
@@ -78,11 +108,36 @@ func (c *Client) getAuthPage() (jsessionid, lt string, err error) {
 			jsessionid = cookie.Value
 		}
 	}
-	m := ltRe.FindStringSubmatch(string(body))
-	if len(m) < 2 {
-		return "", "", fmt.Errorf("lt token not found")
+	html := string(body)
+	lt = inputValue(html, "lt")
+	if lt == "" {
+		return "", "", fmt.Errorf("lt token not found in response")
 	}
-	return jsessionid, m[1], nil
+	return jsessionid, lt, nil
+}
+
+func (c *Client) getSessionCookie(ticket string) (string, error) {
+	u := fmt.Sprintf("%s/oauth/authorize?response_type=code&client_id=%s&redirect_uri=%s&scope=user.read%%20user.read-write-update%%20userDetail.read%%20alumni.read%%20student%%20pegawai.all.read%%20pegawai.unit.read%%20staff%%20tte%%20notif.create-read%%20ldap%%20parent.read%%20parent.read-write-update%%20mygate.read-write%%20vehicle.read%%20transgama.read&ticket=%s",
+		oauthBaseURL, clientID, url.QueryEscape(redirectURI), ticket)
+
+	req, _ := http.NewRequest("GET", u, nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 12; sdk_gphone64_x86_64 Build/SE1A.220826.008; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/91.0.4472.114 Mobile Safari/537.36")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.9")
+	req.Header.Set("X-Requested-With", "id.ac.ugm.student.vnext.simaster")
+
+	resp, err := c.doNoRedirect(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+
+	for _, cookie := range resp.Cookies() {
+		if cookie.Name == "session" {
+			return cookie.Value, nil
+		}
+	}
+	return "", nil
 }
 
 func (c *Client) postLogin(jsessionid, lt, username, password string) (string, error) {
@@ -105,7 +160,7 @@ func (c *Client) postLogin(jsessionid, lt, username, password string) (string, e
 	req.Header.Set("Origin", ssoBaseURL)
 	req.Header.Set("Referer", u)
 
-	resp, err := c.http.Do(req)
+	resp, err := c.doNoRedirect(req)
 	if err != nil {
 		return "", err
 	}
@@ -123,30 +178,6 @@ func (c *Client) postLogin(jsessionid, lt, username, password string) (string, e
 
 	parsed, _ := url.Parse(loc)
 	return parsed.Query().Get("ticket"), nil
-}
-
-func (c *Client) getSessionCookie(ticket string) (string, error) {
-	u := fmt.Sprintf("%s/oauth/authorize?response_type=code&client_id=%s&redirect_uri=%s&scope=user.read%%20user.read-write-update%%20userDetail.read%%20alumni.read%%20student%%20pegawai.all.read%%20pegawai.unit.read%%20staff%%20tte%%20notif.create-read%%20ldap%%20parent.read%%20parent.read-write-update%%20mygate.read-write%%20vehicle.read%%20transgama.read&ticket=%s",
-		oauthBaseURL, clientID, url.QueryEscape(redirectURI), ticket)
-
-	req, _ := http.NewRequest("GET", u, nil)
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 12; sdk_gphone64_x86_64 Build/SE1A.220826.008; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/91.0.4472.114 Mobile Safari/537.36")
-	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.9")
-	req.Header.Set("X-Requested-With", "id.ac.ugm.student.vnext.simaster")
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
-
-	for _, cookie := range resp.Cookies() {
-		if cookie.Name == "session" {
-			return cookie.Value, nil
-		}
-	}
-	return "", nil
 }
 
 func (c *Client) authorize(ticket, sessionCookie string) (string, error) {
@@ -185,13 +216,7 @@ func (c *Client) authorize(ticket, sessionCookie string) (string, error) {
 	}
 
 	// Extract CSRF token
-	var csrfToken string
-	if resp.StatusCode == 200 {
-		csrfRe := regexp.MustCompile(`name="csrf_token"\s+value="([^"]+)"`)
-		if m := csrfRe.FindStringSubmatch(string(body)); len(m) > 1 {
-			csrfToken = m[1]
-		}
-	}
+	csrfToken := inputValue(string(body), "csrf_token")
 
 	// Update session
 	for _, cookie := range resp.Cookies() {
@@ -216,7 +241,7 @@ func (c *Client) authorize(ticket, sessionCookie string) (string, error) {
 	req2.Header.Set("Origin", oauthBaseURL)
 	req2.Header.Set("Referer", u)
 
-	resp2, err := c.http.Do(req2)
+	resp2, err := c.doNoRedirect(req2)
 	if err != nil {
 		return "", err
 	}

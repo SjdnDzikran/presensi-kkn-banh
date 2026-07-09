@@ -118,69 +118,55 @@ func runDB(cfgPath string, args []string) {
 	defer store.Close()
 
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: presensi db <init|add-user|list-users|remove-user> [...]")
+		fmt.Fprintln(os.Stderr, "usage: presensi db <tambah|daftar|hapus>")
 		os.Exit(1)
 	}
 
 	switch args[0] {
-	case "init":
-		if err := store.Init(); err != nil {
-			fmt.Fprintf(os.Stderr, "init: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Println("✓ users table created")
-
-	case "add-user":
-		if len(args) < 2 {
-			fmt.Fprintln(os.Stderr, "usage: presensi db add-user <username> [--location <loc>]")
-			os.Exit(1)
-		}
-		username := args[1]
-		location := ""
-		for i, a := range args {
-			if a == "--location" && i+1 < len(args) {
-				location = args[i+1]
-			}
-		}
-
+	case "tambah":
+		fmt.Print("Username: ")
+		username, _ := readLine()
 		fmt.Print("Password: ")
-		password, err := readPassword()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "read password: %v\n", err)
+		password, _ := readLine()
+		fmt.Print("Lokasi (opsional): ")
+		location, _ := readLine()
+
+		if username == "" || password == "" {
+			fmt.Fprintln(os.Stderr, "username dan password wajib diisi")
 			os.Exit(1)
 		}
 
 		if err := store.AddUser(username, password, location); err != nil {
-			fmt.Fprintf(os.Stderr, "add-user: %v\n", err)
+			fmt.Fprintf(os.Stderr, "tambah: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("✓ added %s\n", username)
+		fmt.Printf("✓ ditambahkan %s\n", username)
 
-	case "list-users":
+	case "daftar":
 		users, err := store.ListUsers()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "list: %v\n", err)
+			fmt.Fprintf(os.Stderr, "daftar: %v\n", err)
 			os.Exit(1)
 		}
 		if len(users) == 0 {
-			fmt.Println("no users")
+			fmt.Println("belum ada mahasiswa")
 			return
 		}
-		fmt.Printf("%-20s  %s\n", "USERNAME", "LOCATION")
+		fmt.Printf("%-20s  %s\n", "USERNAME", "LOKASI")
 		for _, u := range users {
 			fmt.Printf("%-20s  %s\n", u.Username, u.Location)
 		}
 
-	case "remove-user":
+	case "hapus":
 		if len(args) < 2 {
-			fmt.Fprintln(os.Stderr, "usage: presensi db remove-user <username>")
+			fmt.Fprintln(os.Stderr, "usage: presensi db hapus <username>")
 			os.Exit(1)
 		}
 		if err := store.RemoveUser(args[1]); err != nil {
-			fmt.Fprintf(os.Stderr, "remove: %v\n", err)
+			fmt.Fprintf(os.Stderr, "hapus: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("✓ removed %s\n", args[1])
+		fmt.Printf("✓ dihapus %s\n", args[1])
 
 	default:
 		fmt.Fprintf(os.Stderr, "unknown db command: %s\n", args[0])
@@ -188,13 +174,14 @@ func runDB(cfgPath string, args []string) {
 	}
 }
 
-func readPassword() (string, error) {
-	reader := bufio.NewReader(os.Stdin)
-	s, err := reader.ReadString('\n')
-	if err != nil {
+var scanner = bufio.NewScanner(os.Stdin)
+
+func readLine() (string, error) {
+	scanner.Scan()
+	if err := scanner.Err(); err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(s), nil
+	return strings.TrimSpace(scanner.Text()), nil
 }
 
 func printSummary(s *presensi.Summary) {

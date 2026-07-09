@@ -34,26 +34,13 @@ func New(dsn string, encryptionKeyEnv string) (*Store, error) {
 	return &Store{db: db, key: key}, nil
 }
 
-func (s *Store) Init() error {
-	q := `CREATE TABLE IF NOT EXISTS users (
-		id SERIAL PRIMARY KEY,
-		username TEXT UNIQUE NOT NULL,
-		password_encrypted BYTEA NOT NULL,
-		location TEXT NOT NULL DEFAULT '',
-		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-		updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-	)`
-	_, err := s.db.Exec(q)
-	return err
-}
-
 func (s *Store) AddUser(username, password, location string) error {
 	enc, err := crypto.Encrypt([]byte(password), s.key)
 	if err != nil {
 		return fmt.Errorf("encrypt: %w", err)
 	}
 	_, err = s.db.Exec(
-		`INSERT INTO users (username, password_encrypted, location) VALUES ($1, $2, $3)
+		`INSERT INTO mahasiswa (username, password_encrypted, location) VALUES ($1, $2, $3)
 		 ON CONFLICT (username) DO UPDATE SET password_encrypted = $2, location = $3, updated_at = NOW()`,
 		username, enc, location,
 	)
@@ -61,12 +48,12 @@ func (s *Store) AddUser(username, password, location string) error {
 }
 
 func (s *Store) RemoveUser(username string) error {
-	_, err := s.db.Exec(`DELETE FROM users WHERE username = $1`, username)
+	_, err := s.db.Exec(`DELETE FROM mahasiswa WHERE username = $1`, username)
 	return err
 }
 
 func (s *Store) ListUsers() ([]User, error) {
-	rows, err := s.db.Query(`SELECT username, location FROM users ORDER BY username`)
+	rows, err := s.db.Query(`SELECT username, location FROM mahasiswa ORDER BY username`)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +71,7 @@ func (s *Store) ListUsers() ([]User, error) {
 }
 
 func (s *Store) LoadUsers() ([]User, error) {
-	rows, err := s.db.Query(`SELECT username, password_encrypted, location FROM users ORDER BY username`)
+	rows, err := s.db.Query(`SELECT username, password_encrypted, location FROM mahasiswa ORDER BY username`)
 	if err != nil {
 		return nil, err
 	}

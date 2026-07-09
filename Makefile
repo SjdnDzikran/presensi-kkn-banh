@@ -1,15 +1,24 @@
 .PHONY: kkn logbook all build migrate-up docker \
-	db-init db-add-user db-list-users db-remove-user
+	tambah-mahasiswa daftar-mahasiswa hapus-mahasiswa
 
 BINARY=presensi
 
 kkn:
+	@set -a; \
+	[ -f .env ] && . ./.env; \
+	set +a; \
 	go run ./cmd/presensi kkn
 
 logbook:
+	@set -a; \
+	[ -f .env ] && . ./.env; \
+	set +a; \
 	go run ./cmd/presensi logbook
 
 all:
+	@set -a; \
+	[ -f .env ] && . ./.env; \
+	set +a; \
 	go run ./cmd/presensi all
 
 build:
@@ -33,23 +42,20 @@ dkrn-cron:
 		-v $(PWD)/logs:/app/logs \
 		$(BINARY)
 
-db-init:
-	go run ./cmd/presensi db init
-
-db-add-user:
+tambah-mahasiswa:
 	@set -a; \
 	[ -f .env ] && . ./.env; \
 	set +a; \
-	go run ./cmd/presensi db add-user $(filter-out $@,$(MAKECMDGOALS))
+	go run ./cmd/presensi db tambah
 
-db-list-users:
+daftar-mahasiswa:
 	@set -a; \
 	[ -f .env ] && . ./.env; \
 	set +a; \
-	go run ./cmd/presensi db list-users
+	go run ./cmd/presensi db daftar
 
-db-remove-user:
+hapus-mahasiswa:
 	@set -a; \
 	[ -f .env ] && . ./.env; \
 	set +a; \
-	go run ./cmd/presensi db remove-user $(filter-out $@,$(MAKECMDGOALS))
+	go run ./cmd/presensi db hapus

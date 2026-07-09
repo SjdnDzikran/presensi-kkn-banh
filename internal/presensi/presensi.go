@@ -2,6 +2,7 @@ package presensi
 
 import (
 	"fmt"
+	"math"
 	"math/rand"
 	"net/http"
 	"net/http/cookiejar"
@@ -16,6 +17,14 @@ import (
 	"sync"
 	"time"
 )
+
+func randomPoint(lat, lng float64, radius int) (float64, float64) {
+	angle := rand.Float64() * 2 * math.Pi
+	dist := math.Sqrt(rand.Float64()) * float64(radius)
+	dLat := dist / 111320.0
+	dLng := dist / (111320.0 * math.Cos(lat*math.Pi/180))
+	return lat + dLat*math.Cos(angle), lng + dLng*math.Sin(angle)
+}
 
 type UserResult struct {
 	Username string `json:"username"`
@@ -142,8 +151,9 @@ func (k *KKNPresensi) processUser(username, password, userLocation string) UserR
 		}
 	}
 
+	rlat, rlng := randomPoint(loc.Latitude, loc.Longitude, loc.Radius)
 	fmt.Printf("kkn: checking in %s@%s...\n", username, loc.Location)
-	if err := checkpoint.CheckIn(client, username, token, loc.QRValue, loc.Latitude, loc.Longitude); err != nil {
+	if err := checkpoint.CheckIn(client, username, token, loc.QRValue, rlat, rlng); err != nil {
 		fmt.Printf("kkn: ✗ %s: %v\n", username, err)
 		return UserResult{Username: username, Feature: "kkn", Status: "error", Detail: fmt.Sprintf("checkin: %v", err)}
 	}
@@ -247,7 +257,8 @@ func (l *LogbookPresensi) processUser(username, password, userLocation string) U
 	posted := 0
 	for _, item := range items {
 		fmt.Printf("logbook:   posting \"%s\"...\n", item.SubTitle)
-		ok, err := simaster.PostAttendance(client, token, item.AttendanceURL, loc.Latitude, loc.Longitude)
+		rlat, rlng := randomPoint(loc.Latitude, loc.Longitude, loc.Radius)
+		ok, err := simaster.PostAttendance(client, token, item.AttendanceURL, rlat, rlng)
 		if err != nil || !ok {
 			fmt.Printf("logbook:   ✗ \"%s\" failed\n", item.SubTitle)
 			continue

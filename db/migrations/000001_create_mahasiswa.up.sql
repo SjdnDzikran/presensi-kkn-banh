@@ -1,4 +1,4 @@
-CREATE TABLE IF NOT EXISTS users (
+CREATE TABLE IF NOT EXISTS mahasiswa (
     id SERIAL PRIMARY KEY,
     username TEXT UNIQUE NOT NULL,
     password_encrypted BYTEA NOT NULL,

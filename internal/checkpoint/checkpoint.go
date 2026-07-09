@@ -68,7 +68,7 @@ func CheckIn(client *http.Client, username string, token string, qrValue float64
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("checkin failed with status code %d", resp.StatusCode)
+		return fmt.Errorf("checkin failed with status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	return nil
@@ -109,7 +109,7 @@ func CheckActiveSession(client *http.Client, username string, token string) (*Se
 	}
 
 	var result struct {
-		CheckPointLogID      string `json:"check_point_log_id"`
+		CheckPointLogID      int    `json:"check_point_log_id"`
 		CheckPointNama       string `json:"check_point_nama"`
 		CheckPointLogCheckIn string `json:"check_point_log_check_in"`
 	}
@@ -119,7 +119,7 @@ func CheckActiveSession(client *http.Client, username string, token string) (*Se
 	}
 
 	return &Session{
-		ID:       result.CheckPointLogID,
+		ID:       fmt.Sprintf("%d", result.CheckPointLogID),
 		Location: result.CheckPointNama,
 		Time:     result.CheckPointLogCheckIn,
 	}, nil
