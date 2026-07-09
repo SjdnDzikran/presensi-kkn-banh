@@ -6,7 +6,7 @@ COPY . .
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o presensi ./cmd/presensi
 
 FROM alpine:3.19
-RUN apk add --no-cache ca-certificates tzdata dcron
+RUN apk add --no-cache ca-certificates tzdata
 ENV TZ=Asia/Jakarta
 
 WORKDIR /app
