@@ -1,4 +1,5 @@
 .PHONY: kkn logbook all build migrate-up docker \
+	dkrn dkrn-cron \
 	tambah-mahasiswa daftar-mahasiswa hapus-mahasiswa
 
 BINARY=presensi
@@ -38,8 +39,9 @@ dkrn:
 
 dkrn-cron:
 	docker run -d --name presensi --restart unless-stopped \
+		--env-file .env \
 		-v $(PWD)/config.yaml:/app/config.yaml \
-		-v $(PWD)/logs:/app/logs \
+		-v $(PWD)/reports:/app/reports \
 		$(BINARY)
 
 tambah-mahasiswa:

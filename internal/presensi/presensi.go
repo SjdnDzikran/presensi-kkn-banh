@@ -237,7 +237,7 @@ func (l *LogbookPresensi) processUser(username, password, userLocation string) U
 	}
 
 	fmt.Printf("logbook: fetching unattended entries for %s...\n", username)
-	items, err := logbook.FetchUnattended(client, username)
+	items, err := logbook.FetchUnattended(client, username, password)
 	if err != nil {
 		fmt.Printf("logbook: ✗ %s: fetch failed: %v\n", username, err)
 		return UserResult{Username: username, Feature: "logbook", Status: "error", Detail: fmt.Sprintf("fetch: %v", err)}

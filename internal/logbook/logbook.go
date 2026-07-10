@@ -5,12 +5,22 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
+	"presensi/internal/simaster"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 )
 
 const baseURL = "https://simaster.ugm.ac.id"
+
+// maxPoolSize caps how many parallel sessions we create for RPP fetching.
+// SIMASTER enforces a per-session server-side lock on RPP page fetches,
+// so distributing work across multiple logged-in sessions avoids the
+// lock/unlock chain that would otherwise make fetching sequential (~2.5s per page).
+const maxPoolSize = 8
 
 var (
 	logbookLinkRe  = regexp.MustCompile(`(?i)<a\s+href=['"]([^'"]*logbook_program[^'"]*)['"][^>]*>.*?pelaksanaan\s+program.*?</a>`)
@@ -30,52 +40,98 @@ type SubEntry struct {
 }
 
 type ProgramEntry struct {
-	Title       string
-	SubEntries  []SubEntry
-	ProgramID   string
+	Title      string
+	SubEntries []SubEntry
+	ProgramID  string
 }
 
 type Result struct {
-	Username  string
+	Username   string
 	Unattended []UnattendedItem
 }
 
 type UnattendedItem struct {
-	ProgramTitle string
-	SubTitle     string
+	ProgramTitle  string
+	SubTitle      string
 	AttendanceURL string
 }
 
-func FetchUnattended(client *http.Client, username string) ([]UnattendedItem, error) {
-	simasterToken, err := fetchKKNPage(client)
-	if err != nil {
-		return nil, fmt.Errorf("kkn page: %w", err)
-	}
-
-	programs, err := fetchPrograms(client, simasterToken)
+// FetchUnattended fetches all unattended logbook sub-entries for the logged-in user.
+// It creates a pool of parallel sessions to speed up RPP page scraping,
+// working around SIMASTER's per-session server-side lock.
+func FetchUnattended(client *http.Client, username, password string) ([]UnattendedItem, error) {
+	programs, err := fetchPrograms(client)
 	if err != nil {
 		return nil, fmt.Errorf("programs: %w", err)
 	}
 
+	if len(programs) == 0 {
+		return nil, nil
+	}
+
+	pool := buildClientPool(username, password, len(programs))
+	if len(pool) == 0 {
+		pool = []*http.Client{client}
+	}
+
+	type rppResult struct {
+		entries []ProgramEntry
+		err     error
+	}
+
+	results := make([]rppResult, len(programs))
+	var wg sync.WaitGroup
+
+	for i, p := range programs {
+		wg.Add(1)
+		go func(idx int, actionURL string, worker *http.Client) {
+			defer wg.Done()
+			entries, err := fetchRPPEntries(worker, actionURL)
+			results[idx] = rppResult{entries: entries, err: err}
+		}(i, p.actionURL, pool[i%len(pool)])
+	}
+
+	wg.Wait()
+
 	var unattended []UnattendedItem
-	for _, p := range programs {
-		entries, err := fetchRPPEntries(client, p.actionURL, simasterToken)
-		if err != nil {
+	for i, p := range programs {
+		if results[i].err != nil {
 			continue
 		}
-		for _, entry := range entries {
+		for _, entry := range results[i].entries {
 			for _, sub := range entry.SubEntries {
 				if !sub.IsAttended && sub.AttendanceLink != "" {
 					unattended = append(unattended, UnattendedItem{
-						ProgramTitle:   p.title,
-						SubTitle:       sub.Title,
-						AttendanceURL:  sub.AttendanceLink,
+						ProgramTitle:  p.title,
+						SubTitle:      sub.Title,
+						AttendanceURL: sub.AttendanceLink,
 					})
 				}
 			}
 		}
 	}
+
 	return unattended, nil
+}
+
+// buildClientPool creates up to poolSize freshly authenticated HTTP clients.
+// Each client gets its own cookie jar so SIMASTER treats them as independent sessions.
+func buildClientPool(username, password string, count int) []*http.Client {
+	poolSize := count
+	if poolSize > maxPoolSize {
+		poolSize = maxPoolSize
+	}
+
+	pool := make([]*http.Client, 0, poolSize)
+	for i := 0; i < poolSize; i++ {
+		jar, _ := cookiejar.New(nil)
+		c := &http.Client{Jar: jar, Timeout: 30 * time.Second}
+		if err := simaster.Login(c, username, password); err != nil {
+			continue
+		}
+		pool = append(pool, c)
+	}
+	return pool
 }
 
 type programInfo struct {
@@ -83,17 +139,19 @@ type programInfo struct {
 	actionURL string
 }
 
-func fetchKKNPage(client *http.Client) (string, error) {
+// fetchPrograms fetches the KKN landing page, follows the "Pelaksanaan Program"
+// link, and POSTs to the DataTables data URL to retrieve the full program list.
+func fetchPrograms(client *http.Client) ([]programInfo, error) {
 	resp, err := client.Get(baseURL + "/kkn/kkn")
 	if err != nil {
-		return "", err
+		return nil, fmt.Errorf("kkn page: %w", err)
 	}
-	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
 
 	m := logbookLinkRe.FindStringSubmatch(string(body))
 	if len(m) < 2 {
-		return "", fmt.Errorf("logbook link not found on KKN page")
+		return nil, fmt.Errorf("logbook link not found on KKN page")
 	}
 
 	link := m[1]
@@ -105,10 +163,10 @@ func fetchKKNPage(client *http.Client) (string, error) {
 	req.Header.Set("X-Requested-With", "XMLHttpRequest")
 	resp2, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return nil, fmt.Errorf("logbook page: %w", err)
 	}
-	defer resp2.Body.Close()
 	body2, _ := io.ReadAll(resp2.Body)
+	resp2.Body.Close()
 
 	var simasterToken string
 	for _, c := range resp2.Cookies() {
@@ -118,74 +176,26 @@ func fetchKKNPage(client *http.Client) (string, error) {
 		}
 	}
 	if simasterToken == "" {
-		return "", fmt.Errorf("simasterUGM_cookie not found")
+		return nil, fmt.Errorf("simasterUGM_cookie not found")
 	}
 
 	dm := dataURLRe.FindStringSubmatch(string(body2))
 	if len(dm) < 2 {
-		return "", fmt.Errorf("data URL not found in logbook page")
-	}
-	_ = dm[1] // data URL, not needed if we use the cookie method directly
-
-	return simasterToken, nil
-}
-
-func fetchPrograms(client *http.Client, simasterToken string) ([]programInfo, error) {
-	// Re-fetch the logbook page to get fresh data URL
-	resp, err := client.Get(baseURL + "/kkn/kkn")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-
-	m := logbookLinkRe.FindStringSubmatch(string(body))
-	if len(m) < 2 {
-		return nil, fmt.Errorf("logbook link not found")
-	}
-	link := m[1]
-	if !strings.HasPrefix(link, "http") {
-		link = baseURL + "/" + strings.TrimLeft(link, "/")
-	}
-
-	req, _ := http.NewRequest("GET", link, nil)
-	req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	resp2, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp2.Body.Close()
-	body2, _ := io.ReadAll(resp2.Body)
-
-	dm := dataURLRe.FindStringSubmatch(string(body2))
-	if len(dm) < 2 {
-		return nil, fmt.Errorf("data URL not found")
+		return nil, fmt.Errorf("data URL not found in logbook page")
 	}
 	dataURL := dm[1]
 
-	// Update token from fresh cookies
-	var token string
-	for _, c := range resp2.Cookies() {
-		if c.Name == cookieName {
-			token = c.Value
-			break
-		}
-	}
-	if token == "" {
-		token = simasterToken
-	}
-
-	dtPayload := buildDataTablesPayload(token)
+	dtPayload := buildDataTablesPayload(simasterToken)
 
 	req3, _ := http.NewRequest("POST", dataURL, strings.NewReader(dtPayload.Encode()))
 	req3.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req3.Header.Set("X-Requested-With", "XMLHttpRequest")
 	resp3, err := client.Do(req3)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("data request: %w", err)
 	}
-	defer resp3.Body.Close()
 	body3, _ := io.ReadAll(resp3.Body)
+	resp3.Body.Close()
 
 	var dtResp struct {
 		Data []struct {
@@ -195,10 +205,7 @@ func fetchPrograms(client *http.Client, simasterToken string) ([]programInfo, er
 		} `json:"data"`
 		CSRFValue string `json:"csrf_value"`
 	}
-	// Try to parse JSON
-	dec := json.NewDecoder(strings.NewReader(string(body3)))
-	if err := dec.Decode(&dtResp); err != nil {
-		// Try with a simple map approach
+	if err := json.Unmarshal(body3, &dtResp); err != nil {
 		return nil, fmt.Errorf("decoding programs: %w", err)
 	}
 
@@ -227,7 +234,7 @@ func fetchPrograms(client *http.Client, simasterToken string) ([]programInfo, er
 	return programs, nil
 }
 
-func fetchRPPEntries(client *http.Client, actionURL, simasterToken string) ([]ProgramEntry, error) {
+func fetchRPPEntries(client *http.Client, actionURL string) ([]ProgramEntry, error) {
 	resp, err := client.Get(actionURL)
 	if err != nil {
 		return nil, err
@@ -237,8 +244,6 @@ func fetchRPPEntries(client *http.Client, actionURL, simasterToken string) ([]Pr
 	html := string(body)
 
 	var entries []ProgramEntry
-	// Split by <tr> to process rows
-	// Simple state machine approach
 	rows := strings.Split(html, "<tr")
 	var currentEntry *ProgramEntry
 
@@ -250,11 +255,9 @@ func fetchRPPEntries(client *http.Client, actionURL, simasterToken string) ([]Pr
 		row = strings.TrimSuffix(row, "</tr>")
 		row = strings.TrimPrefix(row, ">")
 
-		// Count columns by finding <td>
 		tdCount := strings.Count(row, "<td")
 
 		if tdCount >= 5 {
-			// Entry header row: has index, title, date, location, action
 			tds := extractTDContents(row)
 			if len(tds) >= 2 {
 				entryTitle := stripTags(tds[1])
@@ -272,7 +275,6 @@ func fetchRPPEntries(client *http.Client, actionURL, simasterToken string) ([]Pr
 		}
 
 		if tdCount >= 2 && currentEntry != nil {
-			// Sub-entry row
 			tds := extractTDContents(row)
 			if len(tds) >= 2 {
 				content := tds[1]
@@ -291,11 +293,9 @@ func fetchRPPEntries(client *http.Client, actionURL, simasterToken string) ([]Pr
 					isAttended = true
 				}
 
-				// Clean text: remove span.label, span.pull-right, etc
 				cleanText := stripTags(content)
 				cleanText = strings.TrimSpace(strings.ReplaceAll(cleanText, "&nbsp;", " "))
 
-				// Try to parse sub-entry format
 				sm := subEntryMainRe.FindStringSubmatch(cleanText)
 				var subTitle, dateTime, duration string
 				if len(sm) > 3 {

@@ -27,11 +27,18 @@ type Settings struct {
 	ThrottleMax  int     `yaml:"throttle_max"`
 }
 
+type Schedule struct {
+	Time      string `yaml:"time"`
+	JitterMin int    `yaml:"jitter_min"`
+	Command   string `yaml:"command"`
+}
+
 type Config struct {
 	Users           map[string]User     `yaml:"users,omitempty"`
 	Locations       map[string]Location `yaml:"locations,omitempty"`
 	DefaultLocation string              `yaml:"default_location,omitempty"`
 	Settings        Settings            `yaml:"settings"`
+	Schedule        Schedule            `yaml:"schedule"`
 }
 
 func Default() Config {
@@ -43,6 +50,11 @@ func Default() Config {
 			RetryBackoff: 2.0,
 			ThrottleMin:  5,
 			ThrottleMax:  10,
+		},
+		Schedule: Schedule{
+			Time:      "06:00",
+			JitterMin: 120,
+			Command:   "kkn",
 		},
 	}
 }

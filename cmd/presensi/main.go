@@ -2,18 +2,24 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"os"
+	"os/signal"
 	"presensi/internal/config"
 	"presensi/internal/db"
 	"presensi/internal/presensi"
+	"strconv"
 	"strings"
+	"syscall"
+	"time"
 )
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: presensi <kkn|logbook|all|db> [--config path]")
+		fmt.Fprintln(os.Stderr, "usage: presensi <kkn|logbook|all|schedule|db> [--config path]")
 		os.Exit(1)
 	}
 
@@ -21,7 +27,6 @@ func main() {
 	cfgPath := "config.yaml"
 	extraFlags := os.Args[2:]
 
-	// Detect --config in any position
 	for i, a := range os.Args {
 		if a == "--config" && i+1 < len(os.Args) {
 			cfgPath = os.Args[i+1]
@@ -48,41 +53,12 @@ func main() {
 		defer maybeStore.Close()
 	}
 
-	var summary *presensi.Summary
-
-	switch cmd {
-	case "kkn":
-		p := presensi.NewKKN(cfg)
-		if maybeStore != nil {
-			p.UseDB(maybeStore)
-		}
-		summary = p.Run()
-	case "logbook":
-		p := presensi.NewLogbook(cfg)
-		if maybeStore != nil {
-			p.UseDB(maybeStore)
-		}
-		summary = p.Run()
-	case "all":
-		k := presensi.NewKKN(cfg)
-		if maybeStore != nil {
-			k.UseDB(maybeStore)
-		}
-		kknResult := k.Run()
-
-		l := presensi.NewLogbook(cfg)
-		if maybeStore != nil {
-			l.UseDB(maybeStore)
-		}
-		logbookResult := l.Run()
-
-		summary = &presensi.Summary{
-			Results: append(kknResult.Results, logbookResult.Results...),
-		}
-	default:
-		fmt.Fprintf(os.Stderr, "unknown command: %s (use kkn, logbook, all, or db)\n", cmd)
-		os.Exit(1)
+	if cmd == "schedule" {
+		runScheduler(cfg, maybeStore)
+		return
 	}
+
+	summary := execute(cfg, maybeStore, cmd)
 
 	if err := writeResult(summary); err != nil {
 		fmt.Fprintf(os.Stderr, "writing result.json: %v\n", err)
@@ -92,6 +68,99 @@ func main() {
 
 	if !summary.AllOK() {
 		os.Exit(1)
+	}
+}
+
+func execute(cfg *config.Config, store *db.Store, cmd string) *presensi.Summary {
+	switch cmd {
+	case "kkn":
+		p := presensi.NewKKN(cfg)
+		if store != nil {
+			p.UseDB(store)
+		}
+		return p.Run()
+	case "logbook":
+		p := presensi.NewLogbook(cfg)
+		if store != nil {
+			p.UseDB(store)
+		}
+		return p.Run()
+	case "all":
+		k := presensi.NewKKN(cfg)
+		if store != nil {
+			k.UseDB(store)
+		}
+		kknResult := k.Run()
+
+		l := presensi.NewLogbook(cfg)
+		if store != nil {
+			l.UseDB(store)
+		}
+		logbookResult := l.Run()
+
+		return &presensi.Summary{
+			Results: append(kknResult.Results, logbookResult.Results...),
+		}
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command: %s (use kkn, logbook, all, schedule, or db)\n", cmd)
+		os.Exit(1)
+		return nil
+	}
+}
+
+func runScheduler(cfg *config.Config, store *db.Store) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	sched := cfg.Schedule
+
+	hour, min := 6, 0
+	if parts := strings.Split(sched.Time, ":"); len(parts) == 2 {
+		if h, err := strconv.Atoi(parts[0]); err == nil {
+			hour = h
+		}
+		if m, err := strconv.Atoi(parts[1]); err == nil {
+			min = m
+		}
+	}
+
+	jitterMin := sched.JitterMin
+	if jitterMin <= 0 {
+		jitterMin = 120
+	}
+
+	runCmd := sched.Command
+	if runCmd == "" {
+		runCmd = "kkn"
+	}
+
+	fmt.Printf("scheduler: command=%s time=%02d:%02d jitter=0-%dmin\n", runCmd, hour, min, jitterMin)
+
+	for {
+		now := time.Now()
+		next := time.Date(now.Year(), now.Month(), now.Day(), hour, min, 0, 0, now.Location())
+		if !next.After(now) {
+			next = next.Add(24 * time.Hour)
+		}
+		jitter := time.Duration(rand.Intn(jitterMin*60)) * time.Second
+		next = next.Add(jitter)
+
+		wait := time.Until(next)
+		fmt.Printf("scheduler: next \"%s\" run at %s (in %s)\n",
+			runCmd, next.Format("2006-01-02 15:04:05"), wait.Round(time.Second))
+
+		select {
+		case <-time.After(wait):
+			fmt.Printf("scheduler: running \"%s\"...\n", runCmd)
+			summary := execute(cfg, store, runCmd)
+			if err := writeResult(summary); err != nil {
+				fmt.Fprintf(os.Stderr, "scheduler: write result: %v\n", err)
+			}
+			printSummary(summary)
+		case <-ctx.Done():
+			fmt.Println("scheduler: shutting down")
+			return
+		}
 	}
 }
 

@@ -27,3 +27,8 @@ settings:
   retry_backoff: 2.0
   throttle_min: 5
   throttle_max: 10
+
+schedule:
+  time: "06:00"
+  jitter_min: 120
+  command: "kkn"
