@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/rand"
 	"os"
 	"os/signal"
@@ -18,6 +19,8 @@ import (
 )
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, nil)))
+
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: presensi <kkn|logbook|all|schedule|db> [--config path]")
 		os.Exit(1)
@@ -40,13 +43,13 @@ func main() {
 
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "config: %v\n", err)
+		slog.Error("failed to load config", "path", cfgPath, "error", err)
 		os.Exit(1)
 	}
 
 	maybeStore, err := openStore(cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "database: %v\n", err)
+		slog.Error("failed to connect database", "error", err)
 		os.Exit(1)
 	}
 	if maybeStore != nil {
@@ -58,10 +61,11 @@ func main() {
 		return
 	}
 
+	slog.Info("running one-shot command", "command", cmd)
 	summary := execute(cfg, maybeStore, cmd)
 
 	if err := writeResult(summary); err != nil {
-		fmt.Fprintf(os.Stderr, "writing result.json: %v\n", err)
+		slog.Error("failed to write result.json", "error", err)
 	}
 
 	printSummary(summary)
@@ -102,7 +106,7 @@ func execute(cfg *config.Config, store *db.Store, cmd string) *presensi.Summary 
 			Results: append(kknResult.Results, logbookResult.Results...),
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command: %s (use kkn, logbook, all, schedule, or db)\n", cmd)
+		slog.Error("unknown command", "command", cmd, "valid", "kkn, logbook, all, schedule, db")
 		os.Exit(1)
 		return nil
 	}
@@ -134,31 +138,53 @@ func runScheduler(cfg *config.Config, store *db.Store) {
 		runCmd = "kkn"
 	}
 
-	fmt.Printf("scheduler: command=%s time=%02d:%02d jitter=0-%dmin\n", runCmd, hour, min, jitterMin)
+	schedTime := fmt.Sprintf("%02d:%02d", hour, min)
+	slog.Info("presensi scheduler started",
+		"command", runCmd,
+		"schedule_time", schedTime,
+		"max_jitter_min", jitterMin,
+		"dry_run", cfg.Settings.DryRun,
+	)
 
 	for {
 		now := time.Now()
-		next := time.Date(now.Year(), now.Month(), now.Day(), hour, min, 0, 0, now.Location())
-		if !next.After(now) {
-			next = next.Add(24 * time.Hour)
+		base := time.Date(now.Year(), now.Month(), now.Day(), hour, min, 0, 0, now.Location())
+		if !base.After(now) {
+			base = base.Add(24 * time.Hour)
 		}
-		jitter := time.Duration(rand.Intn(jitterMin*60)) * time.Second
-		next = next.Add(jitter)
 
+		jitterSec := rand.Intn(jitterMin * 60)
+		jitter := time.Duration(jitterSec) * time.Second
+		next := base.Add(jitter)
 		wait := time.Until(next)
-		fmt.Printf("scheduler: next \"%s\" run at %s (in %s)\n",
-			runCmd, next.Format("2006-01-02 15:04:05"), wait.Round(time.Second))
+
+		slog.Info("next run scheduled",
+			"command", runCmd,
+			"trigger_at", next.Format("2006-01-02 15:04:05"),
+			"wait_duration", wait.Round(time.Second).String(),
+			"random_jitter", (time.Duration(jitterSec) * time.Second).Round(time.Second).String(),
+		)
 
 		select {
 		case <-time.After(wait):
-			fmt.Printf("scheduler: running \"%s\"...\n", runCmd)
+			slog.Info("run triggered", "command", runCmd)
+			start := time.Now()
 			summary := execute(cfg, store, runCmd)
+			elapsed := time.Since(start).Round(time.Second)
+
 			if err := writeResult(summary); err != nil {
-				fmt.Fprintf(os.Stderr, "scheduler: write result: %v\n", err)
+				slog.Error("failed to write result.json", "error", err)
 			}
-			printSummary(summary)
+
+			ok, fail := countResults(summary)
+			slog.Info("run completed",
+				"command", runCmd,
+				"ok", ok,
+				"failed", fail,
+				"duration", elapsed.String(),
+			)
 		case <-ctx.Done():
-			fmt.Println("scheduler: shutting down")
+			slog.Info("shutting down scheduler", "reason", "interrupt signal")
 			return
 		}
 	}
@@ -175,13 +201,13 @@ func openStore(cfg *config.Config) (*db.Store, error) {
 func runDB(cfgPath string, args []string) {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "config: %v\n", err)
+		slog.Error("failed to load config", "path", cfgPath, "error", err)
 		os.Exit(1)
 	}
 
 	store, err := openStore(cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "database: %v\n", err)
+		slog.Error("failed to connect database", "error", err)
 		os.Exit(1)
 	}
 	defer store.Close()
@@ -206,7 +232,7 @@ func runDB(cfgPath string, args []string) {
 		}
 
 		if err := store.AddUser(username, password, location); err != nil {
-			fmt.Fprintf(os.Stderr, "tambah: %v\n", err)
+			slog.Error("tambah gagal", "username", username, "error", err)
 			os.Exit(1)
 		}
 		fmt.Printf("✓ ditambahkan %s\n", username)
@@ -214,7 +240,7 @@ func runDB(cfgPath string, args []string) {
 	case "daftar":
 		users, err := store.ListUsers()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "daftar: %v\n", err)
+			slog.Error("daftar gagal", "error", err)
 			os.Exit(1)
 		}
 		if len(users) == 0 {
@@ -232,7 +258,7 @@ func runDB(cfgPath string, args []string) {
 			os.Exit(1)
 		}
 		if err := store.RemoveUser(args[1]); err != nil {
-			fmt.Fprintf(os.Stderr, "hapus: %v\n", err)
+			slog.Error("hapus gagal", "username", args[1], "error", err)
 			os.Exit(1)
 		}
 		fmt.Printf("✓ dihapus %s\n", args[1])
@@ -253,18 +279,7 @@ func readLine() (string, error) {
 	return strings.TrimSpace(scanner.Text()), nil
 }
 
-func printSummary(s *presensi.Summary) {
-	for _, r := range s.Results {
-		status := "✓"
-		if r.Status == "error" {
-			status = "✗"
-		} else if r.Status == "skipped" {
-			status = "–"
-		}
-		fmt.Printf("%s %s/%s: %s\n", status, r.Username, r.Feature, r.Detail)
-	}
-
-	ok, fail := 0, 0
+func countResults(s *presensi.Summary) (ok, fail int) {
 	for _, r := range s.Results {
 		if r.Status == "ok" || r.Status == "skipped" {
 			ok++
@@ -272,10 +287,23 @@ func printSummary(s *presensi.Summary) {
 			fail++
 		}
 	}
+	return
+}
+
+func printSummary(s *presensi.Summary) {
+	ok, fail := countResults(s)
+	for _, r := range s.Results {
+		slog.Info("result",
+			"username", r.Username,
+			"feature", r.Feature,
+			"status", r.Status,
+			"detail", r.Detail,
+		)
+	}
 	if fail == 0 {
-		fmt.Printf("\n✓ All %d operations successful\n", ok)
+		slog.Info("all operations successful", "count", ok)
 	} else {
-		fmt.Printf("\n✓ %d ok, ✗ %d failed\n", ok, fail)
+		slog.Warn("run completed with failures", "ok", ok, "failed", fail)
 	}
 }
 

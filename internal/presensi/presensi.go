@@ -2,6 +2,7 @@ package presensi
 
 import (
 	"fmt"
+	"log/slog"
 	"math"
 	"math/rand"
 	"net/http"
@@ -99,9 +100,12 @@ func (k *KKNPresensi) Run() *Summary {
 
 	users, err := k.creds()
 	if err != nil {
+		slog.Error("failed to load users", "feature", "kkn", "error", err)
 		k.results = append(k.results, UserResult{Feature: "kkn", Status: "error", Detail: fmt.Sprintf("load users: %v", err)})
 		return &Summary{Results: k.results}
 	}
+
+	slog.Info("starting kkn presensi", "users", len(users))
 
 	for _, u := range users {
 		r := k.processUser(u.Username, u.Password, u.Location)
@@ -109,7 +113,7 @@ func (k *KKNPresensi) Run() *Summary {
 		k.results = append(k.results, r)
 		k.mu.Unlock()
 		if r.Status != "error" {
-			k.throttle()
+			k.throttle(u.Username)
 		}
 	}
 
@@ -124,20 +128,20 @@ func (k *KKNPresensi) processUser(username, password, userLocation string) UserR
 
 	loc, ok := locations.ResolveByName(locName, k.cfg)
 	if !ok {
-		fmt.Printf("kkn: ✗ %s: no location configured\n", username)
+		slog.Error("no location configured", "feature", "kkn", "username", username)
 		return UserResult{Username: username, Feature: "kkn", Status: "error", Detail: "no location configured"}
 	}
 
 	if k.cfg.Settings.DryRun {
 		msg := fmt.Sprintf("dry run: would check in %s@%s", username, loc.Location)
-		fmt.Printf("kkn: %s\n", msg)
+		slog.Info("dry run, skipping check-in", "feature", "kkn", "username", username, "location", loc.Location)
 		return UserResult{Username: username, Feature: "kkn", Status: "ok", Detail: msg}
 	}
 
-	fmt.Printf("kkn: logging in %s...\n", username)
+	slog.Info("logging in via oauth", "feature", "kkn", "username", username)
 	token, err := oauth.NewClient().Login(username, password)
 	if err != nil {
-		fmt.Printf("kkn: ✗ %s: oauth login failed: %v\n", username, err)
+		slog.Error("oauth login failed", "feature", "kkn", "username", username, "error", err)
 		return UserResult{Username: username, Feature: "kkn", Status: "error", Detail: fmt.Sprintf("oauth login: %v", err)}
 	}
 
@@ -146,28 +150,29 @@ func (k *KKNPresensi) processUser(username, password, userLocation string) UserR
 	if k.cfg.Settings.Idempotent {
 		session, err := checkpoint.CheckActiveSession(client, username, token)
 		if err == nil && session != nil {
-			fmt.Printf("kkn: – %s: already checked in (skipping)\n", username)
+			slog.Info("already checked in, skipping", "feature", "kkn", "username", username)
 			return UserResult{Username: username, Feature: "kkn", Status: "skipped", Detail: "already checked in"}
 		}
 	}
 
 	rlat, rlng := randomPoint(loc.Latitude, loc.Longitude, loc.Radius)
-	fmt.Printf("kkn: checking in %s@%s...\n", username, loc.Location)
+	slog.Info("checking in", "feature", "kkn", "username", username, "location", loc.Location)
 	if err := checkpoint.CheckIn(client, username, token, loc.QRValue, rlat, rlng); err != nil {
-		fmt.Printf("kkn: ✗ %s: %v\n", username, err)
+		slog.Error("check-in failed", "feature", "kkn", "username", username, "location", loc.Location, "error", err)
 		return UserResult{Username: username, Feature: "kkn", Status: "error", Detail: fmt.Sprintf("checkin: %v", err)}
 	}
 
-	fmt.Printf("kkn: ✓ %s@%s\n", username, loc.Location)
+	slog.Info("check-in successful", "feature", "kkn", "username", username, "location", loc.Location)
 	return UserResult{Username: username, Feature: "kkn", Status: "ok", Detail: loc.Location}
 }
 
-func (k *KKNPresensi) throttle() {
+func (k *KKNPresensi) throttle(username string) {
 	min, max := k.cfg.Settings.ThrottleMin, k.cfg.Settings.ThrottleMax
 	if min <= 0 || max <= 0 {
 		min, max = 5, 10
 	}
 	d := time.Duration(rand.Intn(max-min+1)+min) * time.Second
+	slog.Debug("throttling before next user", "feature", "kkn", "after", username, "wait", d.String())
 	time.Sleep(d)
 }
 
@@ -192,9 +197,12 @@ func (l *LogbookPresensi) Run() *Summary {
 
 	users, err := l.creds()
 	if err != nil {
+		slog.Error("failed to load users", "feature", "logbook", "error", err)
 		l.results = append(l.results, UserResult{Feature: "logbook", Status: "error", Detail: fmt.Sprintf("load users: %v", err)})
 		return &Summary{Results: l.results}
 	}
+
+	slog.Info("starting logbook presensi", "users", len(users))
 
 	for _, u := range users {
 		r := l.processUser(u.Username, u.Password, u.Location)
@@ -202,7 +210,7 @@ func (l *LogbookPresensi) Run() *Summary {
 		l.results = append(l.results, r)
 		l.mu.Unlock()
 		if r.Status != "error" {
-			l.throttle()
+			l.throttle(u.Username)
 		}
 	}
 
@@ -217,67 +225,68 @@ func (l *LogbookPresensi) processUser(username, password, userLocation string) U
 
 	loc, ok := locations.ResolveByName(locName, l.cfg)
 	if !ok {
-		fmt.Printf("logbook: ✗ %s: no location configured\n", username)
+		slog.Error("no location configured", "feature", "logbook", "username", username)
 		return UserResult{Username: username, Feature: "logbook", Status: "error", Detail: "no location configured"}
 	}
 
 	if l.cfg.Settings.DryRun {
 		msg := fmt.Sprintf("dry run: would process logbook for %s@%s", username, loc.Location)
-		fmt.Printf("logbook: %s\n", msg)
+		slog.Info("dry run, skipping logbook", "feature", "logbook", "username", username, "location", loc.Location)
 		return UserResult{Username: username, Feature: "logbook", Status: "ok", Detail: msg}
 	}
 
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar, Timeout: 30 * time.Second}
 
-	fmt.Printf("logbook: logging in %s...\n", username)
+	slog.Info("logging in to simaster", "feature", "logbook", "username", username)
 	if err := simaster.Login(client, username, password); err != nil {
-		fmt.Printf("logbook: ✗ %s: login failed: %v\n", username, err)
+		slog.Error("simaster login failed", "feature", "logbook", "username", username, "error", err)
 		return UserResult{Username: username, Feature: "logbook", Status: "error", Detail: fmt.Sprintf("login: %v", err)}
 	}
 
-	fmt.Printf("logbook: fetching unattended entries for %s...\n", username)
+	slog.Info("fetching unattended logbook entries", "feature", "logbook", "username", username)
 	items, err := logbook.FetchUnattended(client, username, password)
 	if err != nil {
-		fmt.Printf("logbook: ✗ %s: fetch failed: %v\n", username, err)
+		slog.Error("fetch unattended entries failed", "feature", "logbook", "username", username, "error", err)
 		return UserResult{Username: username, Feature: "logbook", Status: "error", Detail: fmt.Sprintf("fetch: %v", err)}
 	}
 
 	if len(items) == 0 {
-		fmt.Printf("logbook: ✓ %s: no unattended entries\n", username)
+		slog.Info("no unattended entries found", "feature", "logbook", "username", username)
 		return UserResult{Username: username, Feature: "logbook", Status: "ok", Detail: "no unattended entries"}
 	}
 
 	token := getSimasterToken(client)
 	if token == "" {
-		fmt.Printf("logbook: ✗ %s: no simasterUGM_token in cookies\n", username)
+		slog.Error("no simasterUGM_token in cookies", "feature", "logbook", "username", username)
 		return UserResult{Username: username, Feature: "logbook", Status: "error", Detail: "no simasterUGM_token in cookies"}
 	}
 
+	slog.Info("posting attendance", "feature", "logbook", "username", username, "entries", len(items))
 	posted := 0
 	for _, item := range items {
-		fmt.Printf("logbook:   posting \"%s\"...\n", item.SubTitle)
 		rlat, rlng := randomPoint(loc.Latitude, loc.Longitude, loc.Radius)
 		ok, err := simaster.PostAttendance(client, token, item.AttendanceURL, rlat, rlng)
 		if err != nil || !ok {
-			fmt.Printf("logbook:   ✗ \"%s\" failed\n", item.SubTitle)
+			slog.Error("failed to post attendance", "feature", "logbook", "username", username, "entry", item.SubTitle, "error", err)
 			continue
 		}
-		fmt.Printf("logbook:   ✓ \"%s\"\n", item.SubTitle)
+		slog.Info("attendance posted", "feature", "logbook", "username", username, "entry", item.SubTitle)
 		posted++
 	}
 
 	msg := fmt.Sprintf("posted %d/%d attendance(s)", posted, len(items))
-	fmt.Printf("logbook: ✓ %s: %s\n", username, msg)
+	slog.Info("logbook completed", "feature", "logbook", "username", username, "posted", posted, "total", len(items))
 	return UserResult{Username: username, Feature: "logbook", Status: "ok", Detail: msg}
 }
 
-func (l *LogbookPresensi) throttle() {
+func (l *LogbookPresensi) throttle(username string) {
 	min, max := l.cfg.Settings.ThrottleMin, l.cfg.Settings.ThrottleMax
 	if min <= 0 || max <= 0 {
 		min, max = 5, 10
 	}
 	d := time.Duration(rand.Intn(max-min+1)+min) * time.Second
+	slog.Debug("throttling before next user", "feature", "logbook", "after", username, "wait", d.String())
 	time.Sleep(d)
 }
 
