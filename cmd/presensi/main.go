@@ -4,9 +4,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"presensi/internal/config"
@@ -116,6 +120,11 @@ func runScheduler(cfg *config.Config, store *db.Store) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if err := startHealthServer(ctx); err != nil {
+		slog.Error("failed to start health endpoint", "error", err)
+		os.Exit(1)
+	}
+
 	sched := cfg.Schedule
 
 	hour, min := 6, 0
@@ -188,6 +197,66 @@ func runScheduler(cfg *config.Config, store *db.Store) {
 			return
 		}
 	}
+}
+
+func resolveHealthListenAddr(port string) (string, error) {
+	if port == "" {
+		return ":8080", nil
+	}
+
+	parsed, err := strconv.Atoi(port)
+	if err != nil || parsed < 1 || parsed > 65535 {
+		return "", fmt.Errorf("invalid health port %q", port)
+	}
+
+	return fmt.Sprintf(":%d", parsed), nil
+}
+
+func newHealthHandler() http.Handler {
+	mux := http.NewServeMux()
+	health := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "ok\n")
+	}
+	mux.HandleFunc("/", health)
+	mux.HandleFunc("/healthz", health)
+	return mux
+}
+
+func startHealthServer(ctx context.Context) error {
+	addr, err := resolveHealthListenAddr(os.Getenv("PORT"))
+	if err != nil {
+		return err
+	}
+
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+
+	server := &http.Server{Handler: newHealthHandler()}
+
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil && !errors.Is(err, context.Canceled) {
+			slog.Error("health endpoint shutdown failed", "error", err)
+		}
+	}()
+
+	go func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("health endpoint stopped unexpectedly", "error", err)
+		}
+	}()
+
+	slog.Info("health endpoint started",
+		"addr", listener.Addr().String(),
+		"paths", "/,/healthz",
+	)
+
+	return nil
 }
 
 func openStore(cfg *config.Config) (*db.Store, error) {
