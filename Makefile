@@ -38,7 +38,8 @@ dkrn:
 	docker run --rm -v $(PWD)/config.yaml:/app/config.yaml $(BINARY) all
 
 dkrn-cron:
-	docker run -d --name presensi --restart unless-stopped \
+	docker rm -f presensi 2>/dev/null; \
+	docker run -d --name presensi --restart always \
 		--env-file .env \
 		-v $(PWD)/config.yaml:/app/config.yaml \
 		-v $(PWD)/reports:/app/reports \
