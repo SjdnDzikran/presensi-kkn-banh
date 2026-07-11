@@ -11,6 +11,7 @@ ENV TZ=Asia/Jakarta
 
 WORKDIR /app
 COPY --from=builder /build/presensi .
+COPY config.yaml .
 RUN mkdir -p /app/reports /app/logs
 
 ENTRYPOINT ["/app/presensi"]
