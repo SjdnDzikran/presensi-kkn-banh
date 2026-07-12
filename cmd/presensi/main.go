@@ -16,6 +16,7 @@ import (
 	"presensi/internal/config"
 	"presensi/internal/db"
 	"presensi/internal/presensi"
+	"presensi/internal/simaster"
 	"strconv"
 	"strings"
 	"syscall"
@@ -58,6 +59,10 @@ func main() {
 	}
 	if maybeStore != nil {
 		defer maybeStore.Close()
+	}
+
+	if err := simaster.InitSolverFromEnv(); err != nil {
+		slog.Warn("captcha solver not available, SSO captcha will fail if needed", "error", err)
 	}
 
 	if cmd == "schedule" {
