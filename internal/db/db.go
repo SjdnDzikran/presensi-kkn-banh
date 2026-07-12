@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"fmt"
 	"presensi/internal/crypto"
+	"presensi/internal/oauth"
+	"time"
 
 	_ "github.com/lib/pq"
 )
@@ -96,4 +98,54 @@ func (s *Store) LoadUsers() ([]User, error) {
 
 func (s *Store) Close() error {
 	return s.db.Close()
+}
+
+func (s *Store) SaveToken(username string, token oauth.TokenPair) error {
+	accessEnc, err := crypto.Encrypt([]byte(token.AccessToken), s.key)
+	if err != nil {
+		return fmt.Errorf("encrypt access_token: %w", err)
+	}
+	refreshEnc, err := crypto.Encrypt([]byte(token.RefreshToken), s.key)
+	if err != nil {
+		return fmt.Errorf("encrypt refresh_token: %w", err)
+	}
+	_, err = s.db.Exec(
+		`INSERT INTO tokens (username, access_token_encrypted, refresh_token_encrypted, expires_at)
+		 VALUES ($1, $2, $3, $4)
+		 ON CONFLICT (username) DO UPDATE SET
+		   access_token_encrypted = $2,
+		   refresh_token_encrypted = $3,
+		   expires_at = $4,
+		   updated_at = NOW()`,
+		username, accessEnc, refreshEnc, token.ExpiresAt,
+	)
+	return err
+}
+
+func (s *Store) LoadToken(username string) (*oauth.TokenPair, error) {
+	var accessEnc, refreshEnc []byte
+	var expiresAt time.Time
+	err := s.db.QueryRow(
+		`SELECT access_token_encrypted, refresh_token_encrypted, expires_at FROM tokens WHERE username = $1`,
+		username,
+	).Scan(&accessEnc, &refreshEnc, &expiresAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	accessPlain, err := crypto.Decrypt(accessEnc, s.key)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt access_token: %w", err)
+	}
+	refreshPlain, err := crypto.Decrypt(refreshEnc, s.key)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt refresh_token: %w", err)
+	}
+	return &oauth.TokenPair{
+		AccessToken:  string(accessPlain),
+		RefreshToken: string(refreshPlain),
+		ExpiresAt:    expiresAt,
+	}, nil
 }
