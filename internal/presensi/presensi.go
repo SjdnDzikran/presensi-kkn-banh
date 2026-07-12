@@ -1,6 +1,7 @@
 package presensi
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -82,6 +83,7 @@ func credsFromDB(store *db.Store) credentialProvider {
 type KKNPresensi struct {
 	cfg     *config.Config
 	creds   credentialProvider
+	store   *db.Store
 	results []UserResult
 	mu      sync.Mutex
 }
@@ -92,6 +94,7 @@ func NewKKN(cfg *config.Config) *KKNPresensi {
 
 func (k *KKNPresensi) UseDB(store *db.Store) *KKNPresensi {
 	k.creds = credsFromDB(store)
+	k.store = store
 	return k
 }
 
@@ -138,18 +141,17 @@ func (k *KKNPresensi) processUser(username, password, userLocation string) UserR
 		return UserResult{Username: username, Feature: "kkn", Status: "ok", Detail: msg}
 	}
 
-	slog.Info("logging in via oauth", "feature", "kkn", "username", username)
-	token, err := oauth.NewClient().Login(username, password)
+	token, err := k.getToken(username, password)
 	if err != nil {
-		slog.Error("oauth login failed", "feature", "kkn", "username", username, "error", err)
-		return UserResult{Username: username, Feature: "kkn", Status: "error", Detail: fmt.Sprintf("oauth login: %v", err)}
+		slog.Error("failed to obtain token", "feature", "kkn", "username", username, "error", err)
+		return UserResult{Username: username, Feature: "kkn", Status: "error", Detail: fmt.Sprintf("oauth: %v", err)}
 	}
 
 	client := &http.Client{Timeout: 10 * time.Second}
 
 	if k.cfg.Settings.Idempotent {
-		session, err := checkpoint.CheckActiveSession(client, username, token)
-		if err == nil && session != nil {
+		session, _ := checkpoint.CheckActiveSession(client, username, token)
+		if session != nil {
 			slog.Info("already checked in, skipping", "feature", "kkn", "username", username)
 			return UserResult{Username: username, Feature: "kkn", Status: "skipped", Detail: "already checked in"}
 		}
@@ -158,12 +160,57 @@ func (k *KKNPresensi) processUser(username, password, userLocation string) UserR
 	rlat, rlng := randomPoint(loc.Latitude, loc.Longitude, loc.Radius)
 	slog.Info("checking in", "feature", "kkn", "username", username, "location", loc.Location)
 	if err := checkpoint.CheckIn(client, username, token, loc.QRValue, rlat, rlng); err != nil {
-		slog.Error("check-in failed", "feature", "kkn", "username", username, "location", loc.Location, "error", err)
-		return UserResult{Username: username, Feature: "kkn", Status: "error", Detail: fmt.Sprintf("checkin: %v", err)}
+		var expErr *checkpoint.TokenExpiredError
+		if errors.As(err, &expErr) {
+			slog.Warn("token expired during check-in, re-logging in", "feature", "kkn", "username", username)
+			token, err = k.loginAndStore(username, password)
+			if err != nil {
+				slog.Error("re-login failed", "feature", "kkn", "username", username, "error", err)
+				return UserResult{Username: username, Feature: "kkn", Status: "error", Detail: fmt.Sprintf("re-login: %v", err)}
+			}
+			err = checkpoint.CheckIn(client, username, token, loc.QRValue, rlat, rlng)
+		}
+		if err != nil {
+			slog.Error("check-in failed", "feature", "kkn", "username", username, "location", loc.Location, "error", err)
+			return UserResult{Username: username, Feature: "kkn", Status: "error", Detail: fmt.Sprintf("checkin: %v", err)}
+		}
 	}
 
 	slog.Info("check-in successful", "feature", "kkn", "username", username, "location", loc.Location)
 	return UserResult{Username: username, Feature: "kkn", Status: "ok", Detail: loc.Location}
+}
+
+func (k *KKNPresensi) getToken(username, password string) (string, error) {
+	if k.store != nil {
+		if stored, err := k.store.LoadToken(username); err == nil && stored != nil {
+			if time.Until(stored.ExpiresAt) > 5*time.Minute {
+				slog.Info("using cached token", "feature", "kkn", "username", username)
+				return stored.AccessToken, nil
+			}
+			if stored.RefreshToken != "" {
+				if refreshed, err := oauth.NewClient().Refresh(stored.RefreshToken); err == nil {
+					slog.Info("token refreshed", "feature", "kkn", "username", username)
+					k.store.SaveToken(username, refreshed)
+					return refreshed.AccessToken, nil
+				}
+			}
+		}
+	}
+	return k.loginAndStore(username, password)
+}
+
+func (k *KKNPresensi) loginAndStore(username, password string) (string, error) {
+	slog.Info("logging in via oauth", "feature", "kkn", "username", username)
+	pair, err := oauth.NewClient().Login(username, password)
+	if err != nil {
+		return "", err
+	}
+	if k.store != nil {
+		if err := k.store.SaveToken(username, pair); err != nil {
+			slog.Warn("failed to save token", "feature", "kkn", "username", username, "error", err)
+		}
+	}
+	return pair.AccessToken, nil
 }
 
 func (k *KKNPresensi) throttle(username string) {

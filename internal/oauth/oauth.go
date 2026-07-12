@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const (
@@ -16,9 +17,16 @@ const (
 	clientSecret = "THFnhmQ6jckSWWzV6m9Mj78CexLCKjd009f4h9gQaIo8fUUULOhWP7DD"
 	redirectURI  = "id.ac.ugm.student.vnext.simaster://oauth2"
 
-	oauthBaseURL = "https://oauth.simaster.ugm.ac.id"
-	ssoBaseURL   = "https://sso.ugm.ac.id"
+	ssoBaseURL = "https://sso.ugm.ac.id"
 )
+
+var oauthBaseURL = "https://oauth.simaster.ugm.ac.id"
+
+type TokenPair struct {
+	AccessToken  string
+	RefreshToken string
+	ExpiresAt    time.Time
+}
 
 var valueRe = regexp.MustCompile(`value\s*=\s*"([^"]+)"`)
 
@@ -63,26 +71,26 @@ func (c *Client) doNoRedirect(req *http.Request) (*http.Response, error) {
 	return c.http.Do(req)
 }
 
-func (c *Client) Login(username, password string) (string, error) {
+func (c *Client) Login(username, password string) (TokenPair, error) {
 	jsessionid, lt, err := c.getAuthPage()
 	if err != nil {
-		return "", fmt.Errorf("auth page: %w", err)
+		return TokenPair{}, fmt.Errorf("auth page: %w", err)
 	}
 	ticket, err := c.postLogin(jsessionid, lt, username, password)
 	if err != nil {
-		return "", fmt.Errorf("login: %w", err)
+		return TokenPair{}, fmt.Errorf("login: %w", err)
 	}
 	sessionCookie, err := c.getSessionCookie(ticket)
 	if err != nil {
-		return "", fmt.Errorf("session cookie: %w", err)
+		return TokenPair{}, fmt.Errorf("session cookie: %w", err)
 	}
 	code, err := c.authorize(ticket, sessionCookie)
 	if err != nil {
-		return "", fmt.Errorf("authorize: %w", err)
+		return TokenPair{}, fmt.Errorf("authorize: %w", err)
 	}
 	token, err := c.exchange(code)
 	if err != nil {
-		return "", fmt.Errorf("token exchange: %w", err)
+		return TokenPair{}, fmt.Errorf("token exchange: %w", err)
 	}
 	return token, nil
 }
@@ -257,16 +265,8 @@ func (c *Client) authorize(ticket, sessionCookie string) (string, error) {
 	return parsed.Query().Get("code"), nil
 }
 
-func (c *Client) exchange(code string) (string, error) {
+func (c *Client) requestToken(data url.Values) (TokenPair, error) {
 	u := oauthBaseURL + "/oauth/token"
-
-	data := url.Values{
-		"grant_type":    {"authorization_code"},
-		"code":          {code},
-		"redirect_uri":  {redirectURI},
-		"client_id":     {clientID},
-		"client_secret": {clientSecret},
-	}
 
 	req, _ := http.NewRequest("POST", u, strings.NewReader(data.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -275,18 +275,43 @@ func (c *Client) exchange(code string) (string, error) {
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", err
+		return TokenPair{}, err
 	}
 	defer resp.Body.Close()
 
 	var result struct {
-		AccessToken string `json:"access_token"`
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int    `json:"expires_in"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return "", err
+		return TokenPair{}, err
 	}
 	if result.AccessToken == "" {
-		return "", fmt.Errorf("no access_token in response")
+		return TokenPair{}, fmt.Errorf("no access_token in response")
 	}
-	return result.AccessToken, nil
+	return TokenPair{
+		AccessToken:  result.AccessToken,
+		RefreshToken: result.RefreshToken,
+		ExpiresAt:    time.Now().Add(time.Duration(result.ExpiresIn) * time.Second),
+	}, nil
+}
+
+func (c *Client) exchange(code string) (TokenPair, error) {
+	return c.requestToken(url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {redirectURI},
+		"client_id":     {clientID},
+		"client_secret": {clientSecret},
+	})
+}
+
+func (c *Client) Refresh(refreshToken string) (TokenPair, error) {
+	return c.requestToken(url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {refreshToken},
+		"client_id":     {clientID},
+		"client_secret": {clientSecret},
+	})
 }
