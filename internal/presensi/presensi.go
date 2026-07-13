@@ -110,6 +110,7 @@ func (k *KKNPresensi) Run() *Summary {
 
 	slog.Info("starting kkn presensi", "users", len(users))
 
+	shuffleUsers(users)
 	for _, u := range users {
 		r := k.processUser(u.Username, u.Password, u.Location)
 		k.mu.Lock()
@@ -251,6 +252,7 @@ func (l *LogbookPresensi) Run() *Summary {
 
 	slog.Info("starting logbook presensi", "users", len(users))
 
+	shuffleUsers(users)
 	for _, u := range users {
 		r := l.processUser(u.Username, u.Password, u.Location)
 		l.mu.Lock()
@@ -335,6 +337,12 @@ func (l *LogbookPresensi) throttle(username string) {
 	d := time.Duration(rand.Intn(max-min+1)+min) * time.Second
 	slog.Debug("throttling before next user", "feature", "logbook", "after", username, "wait", d.String())
 	time.Sleep(d)
+}
+
+func shuffleUsers(users []userCred) {
+	rand.Shuffle(len(users), func(i, j int) {
+		users[i], users[j] = users[j], users[i]
+	})
 }
 
 func getSimasterToken(client *http.Client) string {
