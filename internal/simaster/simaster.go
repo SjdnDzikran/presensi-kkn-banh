@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -25,6 +26,14 @@ type attendanceResponse struct {
 const baseURL = "https://simaster.ugm.ac.id"
 
 func Login(client *http.Client, username, password string) error {
+	if err := serviceLogin(client, username, password); err == nil {
+		return nil
+	}
+	slog.Info("service_login failed, trying SSO fallback", "username", username)
+	return ssoLogin(baseURL, client, username, password, Solver)
+}
+
+func serviceLogin(client *http.Client, username, password string) error {
 	form := url.Values{
 		"aId":      {""},
 		"username": {username},

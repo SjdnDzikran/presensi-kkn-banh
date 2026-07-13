@@ -23,12 +23,14 @@ const baseURL = "https://simaster.ugm.ac.id"
 const maxPoolSize = 8
 
 var (
-	logbookLinkRe  = regexp.MustCompile(`(?i)<a\s+href=['"]([^'"]*logbook_program[^'"]*)['"][^>]*>.*?pelaksanaan\s+program.*?</a>`)
+	logbookLinkRe  = regexp.MustCompile(`(?is)<a\s+href=['"]([^'"]*logbook_program[^'"]*)['"][^>]*>.*?pelaksanaan\s+program.*?</a>`)
 	dataURLRe      = regexp.MustCompile(`'url'\s*:\s*["'](https://simaster\.ugm\.ac\.id/kkn/kkn/logbook_program_data/[^"']+)`)
 	rppLinkRe      = regexp.MustCompile(`href='([^']+logbook_program_rpp[^']+)'`)
 	subEntryMainRe = regexp.MustCompile(`^(.*?)\s+\((.*?\d{2}:\d{2}.*?)\)\s+\[(.*?)\]`)
 	ajaxifyRe      = regexp.MustCompile(`<a[^>]+ajaxify=["']([^"']+)["'][^>]*>`)
 	cookieName     = "simasterUGM_cookie"
+	ownerNIMRe     = regexp.MustCompile(`\s*\([^)]*\)\s*$`)
+	ownerCharsRe   = regexp.MustCompile(`[^a-z0-9]+`)
 )
 
 type SubEntry struct {
@@ -86,7 +88,7 @@ func FetchUnattended(client *http.Client, username, password string) ([]Unattend
 		wg.Add(1)
 		go func(idx int, actionURL string, worker *http.Client) {
 			defer wg.Done()
-			entries, err := fetchRPPEntries(worker, actionURL)
+			entries, err := fetchRPPEntries(worker, actionURL, username)
 			results[idx] = rppResult{entries: entries, err: err}
 		}(i, p.actionURL, pool[i%len(pool)])
 	}
@@ -234,18 +236,20 @@ func fetchPrograms(client *http.Client) ([]programInfo, error) {
 	return programs, nil
 }
 
-func fetchRPPEntries(client *http.Client, actionURL string) ([]ProgramEntry, error) {
+func fetchRPPEntries(client *http.Client, actionURL string, owner string) ([]ProgramEntry, error) {
 	resp, err := client.Get(actionURL)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
-	html := string(body)
+	return parseRPPEntries(string(body), owner), nil
+}
 
+func parseRPPEntries(html, owner string) []ProgramEntry {
 	var entries []ProgramEntry
 	rows := strings.Split(html, "<tr")
-	var currentEntry *ProgramEntry
+	currentIdx := -1
 
 	for _, row := range rows {
 		if !strings.Contains(row, "</tr>") {
@@ -256,78 +260,94 @@ func fetchRPPEntries(client *http.Client, actionURL string) ([]ProgramEntry, err
 		row = strings.TrimPrefix(row, ">")
 
 		tdCount := strings.Count(row, "<td")
+		tds := extractTDContents(row)
 
 		if tdCount >= 5 {
-			tds := extractTDContents(row)
-			if len(tds) >= 2 {
-				entryTitle := stripTags(tds[1])
-				entryTitle = strings.TrimSpace(strings.ReplaceAll(entryTitle, "&nbsp;", " "))
-				if entryTitle != "" {
-					currentEntry = &ProgramEntry{
-						Title:      entryTitle,
-						SubEntries: nil,
-					}
-					entries = append(entries, ProgramEntry{})
-					entries[len(entries)-1] = *currentEntry
-					continue
-				}
+			currentIdx = -1
+			if len(tds) < 4 {
+				continue
 			}
+			entryTitle := cleanCellText(tds[1])
+			entryOwner := cleanCellText(tds[3])
+			if entryTitle == "" || !matchesOwnerName(entryOwner, owner) {
+				continue
+			}
+			entries = append(entries, ProgramEntry{Title: entryTitle})
+			currentIdx = len(entries) - 1
+			continue
 		}
 
-		if tdCount >= 2 && currentEntry != nil {
-			tds := extractTDContents(row)
-			if len(tds) >= 2 {
-				content := tds[1]
-				if content == "" {
-					continue
-				}
-
-				attendanceLink := ""
-				am := ajaxifyRe.FindStringSubmatch(content)
-				if len(am) > 1 {
-					attendanceLink = am[1]
-				}
-
-				isAttended := false
-				if strings.Contains(content, "Sudah Presensi") {
-					isAttended = true
-				}
-
-				cleanText := stripTags(content)
-				cleanText = strings.TrimSpace(strings.ReplaceAll(cleanText, "&nbsp;", " "))
-
-				sm := subEntryMainRe.FindStringSubmatch(cleanText)
-				var subTitle, dateTime, duration string
-				if len(sm) > 3 {
-					subTitle = strings.TrimSpace(sm[1])
-					dateTime = strings.TrimSpace(sm[2])
-					duration = strings.TrimSpace(sm[3])
-				} else {
-					subTitle = cleanText
-				}
-
-				if subTitle != "" {
-					idx := len(entries) - 1
-					if idx >= 0 {
-						entries[idx].SubEntries = append(entries[idx].SubEntries, SubEntry{
-							Title:          subTitle,
-							DateTime:       dateTime,
-							Duration:       duration,
-							IsAttended:     isAttended,
-							AttendanceLink: attendanceLink,
-						})
-					}
-				}
+		if tdCount >= 2 && currentIdx >= 0 {
+			if len(tds) < 2 {
+				continue
 			}
+			content := tds[1]
+			if content == "" {
+				continue
+			}
+
+			attendanceLink := ""
+			am := ajaxifyRe.FindStringSubmatch(content)
+			if len(am) > 1 {
+				attendanceLink = am[1]
+			}
+
+			isAttended := strings.Contains(content, "Sudah Presensi")
+			cleanText := cleanCellText(content)
+
+			sm := subEntryMainRe.FindStringSubmatch(cleanText)
+			var subTitle, dateTime, duration string
+			if len(sm) > 3 {
+				subTitle = strings.TrimSpace(sm[1])
+				dateTime = strings.TrimSpace(sm[2])
+				duration = strings.TrimSpace(sm[3])
+			} else {
+				subTitle = cleanText
+			}
+
+			if subTitle == "" {
+				continue
+			}
+			entries[currentIdx].SubEntries = append(entries[currentIdx].SubEntries, SubEntry{
+				Title:          subTitle,
+				DateTime:       dateTime,
+				Duration:       duration,
+				IsAttended:     isAttended,
+				AttendanceLink: attendanceLink,
+			})
 		}
 	}
 
-	return entries, nil
+	return entries
+}
+
+func matchesOwnerName(ownerCell, owner string) bool {
+	if owner == "" {
+		return true
+	}
+	normalizedOwnerCell := normalizeOwnerToken(ownerCell)
+	normalizedOwner := normalizeOwnerToken(owner)
+	if normalizedOwnerCell == "" || normalizedOwner == "" {
+		return false
+	}
+	return normalizedOwnerCell == normalizedOwner || strings.Contains(normalizedOwnerCell, normalizedOwner) || strings.Contains(normalizedOwner, normalizedOwnerCell)
+}
+
+func normalizeOwnerToken(s string) string {
+	s = cleanCellText(s)
+	s = strings.ToLower(ownerNIMRe.ReplaceAllString(s, ""))
+	return ownerCharsRe.ReplaceAllString(s, "")
+}
+
+func cleanCellText(s string) string {
+	s = stripTags(s)
+	s = strings.ReplaceAll(s, "&nbsp;", " ")
+	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
 }
 
 func extractTDContents(row string) []string {
 	var contents []string
-	re := regexp.MustCompile(`<td[^>]*>(.*?)</td>`)
+	re := regexp.MustCompile(`(?s)<td[^>]*>(.*?)</td>`)
 	for _, m := range re.FindAllStringSubmatch(row, -1) {
 		contents = append(contents, m[1])
 	}

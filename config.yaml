@@ -17,6 +17,11 @@ locations:
     latitude: -8.05003416615755
     longitude: 110.63794901014303
     radius: 50
+  Mrico:
+    qr_value: 100790
+    latitude: -8.0914512
+    longitude: 110.6127216
+    radius: 50
 
 default_location: ketos
 
