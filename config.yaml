@@ -22,6 +22,11 @@ locations:
     latitude: -8.0914512
     longitude: 110.6127216
     radius: 50
+  walikangin:
+    qr_value: 100788
+    latitude: -8.0949441068066
+    longitude: 110.60824398002936
+    radius: 50
 
 default_location: ketos
 
