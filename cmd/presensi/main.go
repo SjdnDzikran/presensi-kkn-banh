@@ -287,7 +287,7 @@ func runDB(cfgPath string, args []string) {
 	defer store.Close()
 
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: presensi db <tambah|daftar|hapus>")
+		fmt.Fprintln(os.Stderr, "usage: presensi db <tambah|daftar|hapus|ubah>")
 		os.Exit(1)
 	}
 
@@ -336,6 +336,49 @@ func runDB(cfgPath string, args []string) {
 			os.Exit(1)
 		}
 		fmt.Printf("✓ dihapus %s\n", args[1])
+
+	case "ubah":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "usage: presensi db ubah <username>")
+			os.Exit(1)
+		}
+		username := args[1]
+		fmt.Printf("Mengubah %s (kosongkan untuk membiarkan tetap)\n", username)
+		fmt.Print("Username baru: ")
+		newUsername, _ := readLine()
+		fmt.Print("Password baru: ")
+		password, _ := readLine()
+		fmt.Print("Lokasi baru: ")
+		location, _ := readLine()
+
+		changed := false
+		if newUsername != "" {
+			if err := store.UpdateUserUsername(username, newUsername); err != nil {
+				slog.Error("ubah username gagal", "username", username, "error", err)
+				os.Exit(1)
+			}
+			username = newUsername
+			changed = true
+		}
+		if password != "" {
+			if err := store.UpdateUserPassword(username, password); err != nil {
+				slog.Error("ubah password gagal", "username", username, "error", err)
+				os.Exit(1)
+			}
+			changed = true
+		}
+		if location != "" {
+			if err := store.UpdateUserLocation(username, location); err != nil {
+				slog.Error("ubah lokasi gagal", "username", username, "error", err)
+				os.Exit(1)
+			}
+			changed = true
+		}
+		if !changed {
+			fmt.Println("tidak ada perubahan")
+			return
+		}
+		fmt.Printf("✓ diubah %s\n", username)
 
 	default:
 		fmt.Fprintf(os.Stderr, "unknown db command: %s\n", args[0])

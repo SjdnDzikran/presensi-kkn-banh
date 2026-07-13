@@ -54,6 +54,36 @@ func (s *Store) RemoveUser(username string) error {
 	return err
 }
 
+func (s *Store) UpdateUserUsername(oldUsername, newUsername string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`UPDATE mahasiswa SET username = $1, updated_at = NOW() WHERE username = $2`, newUsername, oldUsername); err != nil {
+		return fmt.Errorf("update mahasiswa: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE tokens SET username = $1 WHERE username = $2`, newUsername, oldUsername); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) UpdateUserLocation(username, location string) error {
+	_, err := s.db.Exec(`UPDATE mahasiswa SET location = $1, updated_at = NOW() WHERE username = $2`, location, username)
+	return err
+}
+
+func (s *Store) UpdateUserPassword(username, password string) error {
+	enc, err := crypto.Encrypt([]byte(password), s.key)
+	if err != nil {
+		return fmt.Errorf("encrypt: %w", err)
+	}
+	_, err = s.db.Exec(`UPDATE mahasiswa SET password_encrypted = $1, updated_at = NOW() WHERE username = $2`, enc, username)
+	return err
+}
+
 func (s *Store) ListUsers() ([]User, error) {
 	rows, err := s.db.Query(`SELECT username, location FROM mahasiswa ORDER BY username`)
 	if err != nil {

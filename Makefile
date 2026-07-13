@@ -1,6 +1,6 @@
 .PHONY: kkn logbook all build migrate-up docker \
 	dkrn dkrn-cron \
-	tambah-mahasiswa daftar-mahasiswa hapus-mahasiswa
+	tambah-mahasiswa daftar-mahasiswa hapus-mahasiswa ubah-mahasiswa
 
 BINARY=presensi
 
@@ -61,4 +61,10 @@ hapus-mahasiswa:
 	@set -a; \
 	[ -f .env ] && . ./.env; \
 	set +a; \
-	go run ./cmd/presensi db hapus
+	go run ./cmd/presensi db hapus $(username)
+
+ubah-mahasiswa:
+	@set -a; \
+	[ -f .env ] && . ./.env; \
+	set +a; \
+	go run ./cmd/presensi db ubah $(username)
