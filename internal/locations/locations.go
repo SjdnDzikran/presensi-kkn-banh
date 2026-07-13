@@ -1,6 +1,10 @@
 package locations
 
-import "presensi/internal/config"
+import (
+	"strings"
+
+	"presensi/internal/config"
+)
 
 type Resolved struct {
 	Location  string
@@ -29,15 +33,33 @@ func ResolveByName(name string, cfg *config.Config) (*Resolved, bool) {
 	if name == "" {
 		return nil, false
 	}
-	loc, ok := cfg.Locations[name]
+	loc, ok := findLocation(name, cfg.Locations)
 	if !ok {
 		return nil, false
 	}
 	return &Resolved{
-		Location:  name,
-		Latitude:  loc.Latitude,
-		Longitude: loc.Longitude,
-		Radius:    loc.Radius,
-		QRValue:   loc.QRValue,
+		Location:  loc.Key,
+		Latitude:  loc.Loc.Latitude,
+		Longitude: loc.Loc.Longitude,
+		Radius:    loc.Loc.Radius,
+		QRValue:   loc.Loc.QRValue,
 	}, true
+}
+
+type namedLocation struct {
+	Key string
+	Loc config.Location
+}
+
+func findLocation(name string, locations map[string]config.Location) (namedLocation, bool) {
+	if loc, ok := locations[name]; ok {
+		return namedLocation{Key: name, Loc: loc}, true
+	}
+	name = strings.ToLower(name)
+	for k, v := range locations {
+		if strings.ToLower(k) == name {
+			return namedLocation{Key: k, Loc: v}, true
+		}
+	}
+	return namedLocation{}, false
 }
