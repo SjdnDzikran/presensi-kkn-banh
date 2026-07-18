@@ -23,14 +23,21 @@ const baseURL = "https://simaster.ugm.ac.id"
 const maxPoolSize = 8
 
 var (
-	logbookLinkRe  = regexp.MustCompile(`(?is)<a\s+href=['"]([^'"]*logbook_program[^'"]*)['"][^>]*>.*?pelaksanaan\s+program.*?</a>`)
-	dataURLRe      = regexp.MustCompile(`'url'\s*:\s*["'](https://simaster\.ugm\.ac\.id/kkn/kkn/logbook_program_data/[^"']+)`)
-	rppLinkRe      = regexp.MustCompile(`href='([^']+logbook_program_rpp[^']+)'`)
-	subEntryMainRe = regexp.MustCompile(`^(.*?)\s+\((.*?\d{2}:\d{2}.*?)\)\s+\[(.*?)\]`)
-	ajaxifyRe      = regexp.MustCompile(`<a[^>]+ajaxify=["']([^"']+)["'][^>]*>`)
-	cookieName     = "simasterUGM_cookie"
-	ownerNIMRe     = regexp.MustCompile(`\s*\([^)]*\)\s*$`)
-	ownerCharsRe   = regexp.MustCompile(`[^a-z0-9]+`)
+	logbookLinkRe   = regexp.MustCompile(`(?is)<a\s+href=['"]([^'"]*logbook_program[^'"]*)['"][^>]*>.*?pelaksanaan\s+program.*?</a>`)
+	dataURLRe       = regexp.MustCompile(`'url'\s*:\s*["'](https://simaster\.ugm\.ac\.id/kkn/kkn/logbook_program_data/[^"']+)`)
+	rppLinkRe       = regexp.MustCompile(`href='([^']+logbook_program_rpp[^']+)'`)
+	subEntryMainRe  = regexp.MustCompile(`^(.*?)\s+\((.*?\d{2}:\d{2}.*?)\)\s+\[(.*?)\]`)
+	presensiLinkRe  = regexp.MustCompile(`ajaxify=["']([^"']*logbook_kegiatan_presensi[^"']*)["']`)
+	utamaMarkerRe   = regexp.MustCompile(`(?i)Program</b>\s*Utama`)
+	bantuMarkerRe   = regexp.MustCompile(`(?i)Program</b>\s*Bantu`)
+	cookieName      = "simasterUGM_cookie"
+	ownerNIMRe      = regexp.MustCompile(`\s*\([^)]*\)\s*$`)
+	ownerCharsRe    = regexp.MustCompile(`[^a-z0-9]+`)
+)
+
+const (
+	SectionUtama = "UTAMA"
+	SectionBantu = "BANTU"
 )
 
 type SubEntry struct {
@@ -43,6 +50,8 @@ type SubEntry struct {
 
 type ProgramEntry struct {
 	Title      string
+	Date       string
+	Section    string
 	SubEntries []SubEntry
 	ProgramID  string
 }
@@ -55,6 +64,7 @@ type Result struct {
 type UnattendedItem struct {
 	ProgramTitle  string
 	SubTitle      string
+	Section       string
 	AttendanceURL string
 }
 
@@ -96,6 +106,7 @@ func FetchUnattended(client *http.Client, username, password string) ([]Unattend
 	wg.Wait()
 
 	var unattended []UnattendedItem
+	seenBantu := make(map[string]bool)
 	for i, p := range programs {
 		if results[i].err != nil {
 			continue
@@ -103,9 +114,17 @@ func FetchUnattended(client *http.Client, username, password string) ([]Unattend
 		for _, entry := range results[i].entries {
 			for _, sub := range entry.SubEntries {
 				if !sub.IsAttended && sub.AttendanceLink != "" {
+					if entry.Section == SectionBantu {
+						key := sub.Title + "|" + sub.DateTime
+						if seenBantu[key] {
+							continue
+						}
+						seenBantu[key] = true
+					}
 					unattended = append(unattended, UnattendedItem{
 						ProgramTitle:  p.title,
 						SubTitle:      sub.Title,
+						Section:       entry.Section,
 						AttendanceURL: sub.AttendanceLink,
 					})
 				}
@@ -243,10 +262,34 @@ func fetchRPPEntries(client *http.Client, actionURL string, owner string) ([]Pro
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
-	return parseRPPEntries(string(body), owner), nil
+	return ParseRPPEntries(string(body), owner), nil
 }
 
-func parseRPPEntries(html, owner string) []ProgramEntry {
+func ParseRPPEntries(html, owner string) []ProgramEntry {
+	var entries []ProgramEntry
+
+	utamaIdx := utamaMarkerRe.FindStringIndex(html)
+	bantuIdx := bantuMarkerRe.FindStringIndex(html)
+
+	var utamaHTML, bantuHTML string
+	if utamaIdx != nil {
+		endIdx := len(html)
+		if bantuIdx != nil && bantuIdx[0] > utamaIdx[0] {
+			endIdx = bantuIdx[0]
+		}
+		utamaHTML = html[utamaIdx[0]:endIdx]
+	}
+	if bantuIdx != nil {
+		bantuHTML = html[bantuIdx[0]:]
+	}
+
+	entries = append(entries, parseSection(utamaHTML, SectionUtama, 2)...)
+	entries = append(entries, parseSection(bantuHTML, SectionBantu, 4)...)
+
+	return entries
+}
+
+func parseSection(html, section string, dateCol int) []ProgramEntry {
 	var entries []ProgramEntry
 	rows := strings.Split(html, "<tr")
 	currentIdx := -1
@@ -268,11 +311,18 @@ func parseRPPEntries(html, owner string) []ProgramEntry {
 				continue
 			}
 			entryTitle := cleanCellText(tds[1])
-			entryOwner := cleanCellText(tds[3])
-			if entryTitle == "" || !matchesOwnerName(entryOwner, owner) {
+			if entryTitle == "" {
 				continue
 			}
-			entries = append(entries, ProgramEntry{Title: entryTitle})
+			entryDate := ""
+			if dateCol < len(tds) {
+				entryDate = cleanCellText(tds[dateCol])
+			}
+			entries = append(entries, ProgramEntry{
+				Title:   entryTitle,
+				Date:    entryDate,
+				Section: section,
+			})
 			currentIdx = len(entries) - 1
 			continue
 		}
@@ -287,9 +337,8 @@ func parseRPPEntries(html, owner string) []ProgramEntry {
 			}
 
 			attendanceLink := ""
-			am := ajaxifyRe.FindStringSubmatch(content)
-			if len(am) > 1 {
-				attendanceLink = am[1]
+			if pm := presensiLinkRe.FindStringSubmatch(content); len(pm) > 1 {
+				attendanceLink = pm[1]
 			}
 
 			isAttended := strings.Contains(content, "Sudah Presensi")
