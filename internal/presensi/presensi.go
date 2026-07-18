@@ -81,11 +81,12 @@ func credsFromDB(store *db.Store) credentialProvider {
 }
 
 type KKNPresensi struct {
-	cfg     *config.Config
-	creds   credentialProvider
-	store   *db.Store
-	results []UserResult
-	mu      sync.Mutex
+	cfg      *config.Config
+	creds    credentialProvider
+	store    *db.Store
+	results  []UserResult
+	mu       sync.Mutex
+	location string
 }
 
 func NewKKN(cfg *config.Config) *KKNPresensi {
@@ -95,6 +96,11 @@ func NewKKN(cfg *config.Config) *KKNPresensi {
 func (k *KKNPresensi) UseDB(store *db.Store) *KKNPresensi {
 	k.creds = credsFromDB(store)
 	k.store = store
+	return k
+}
+
+func (k *KKNPresensi) WithLocation(location string) *KKNPresensi {
+	k.location = location
 	return k
 }
 
@@ -108,7 +114,9 @@ func (k *KKNPresensi) Run() *Summary {
 		return &Summary{Results: k.results}
 	}
 
-	slog.Info("starting kkn presensi", "users", len(users))
+	users = filterByLocation(users, k.location, k.cfg.DefaultLocation)
+
+	slog.Info("starting kkn presensi", "users", len(users), "location", orDefault(k.location, "all"))
 
 	shuffleUsers(users)
 	for _, u := range users {
@@ -225,10 +233,11 @@ func (k *KKNPresensi) throttle(username string) {
 }
 
 type LogbookPresensi struct {
-	cfg     *config.Config
-	creds   credentialProvider
-	results []UserResult
-	mu      sync.Mutex
+	cfg      *config.Config
+	creds    credentialProvider
+	results  []UserResult
+	mu       sync.Mutex
+	location string
 }
 
 func NewLogbook(cfg *config.Config) *LogbookPresensi {
@@ -237,6 +246,11 @@ func NewLogbook(cfg *config.Config) *LogbookPresensi {
 
 func (l *LogbookPresensi) UseDB(store *db.Store) *LogbookPresensi {
 	l.creds = credsFromDB(store)
+	return l
+}
+
+func (l *LogbookPresensi) WithLocation(location string) *LogbookPresensi {
+	l.location = location
 	return l
 }
 
@@ -250,7 +264,9 @@ func (l *LogbookPresensi) Run() *Summary {
 		return &Summary{Results: l.results}
 	}
 
-	slog.Info("starting logbook presensi", "users", len(users))
+	users = filterByLocation(users, l.location, l.cfg.DefaultLocation)
+
+	slog.Info("starting logbook presensi", "users", len(users), "location", orDefault(l.location, "all"))
 
 	shuffleUsers(users)
 	for _, u := range users {
@@ -283,6 +299,8 @@ func (l *LogbookPresensi) RunScheduled() *Summary {
 		l.results = append(l.results, UserResult{Feature: "logbook", Status: "error", Detail: fmt.Sprintf("load users: %v", err)})
 		return &Summary{Results: l.results}
 	}
+
+	users = filterByLocation(users, l.location, l.cfg.DefaultLocation)
 
 	buffer := 15 * time.Minute
 
@@ -517,4 +535,28 @@ func getSimasterToken(client *http.Client) string {
 		}
 	}
 	return ""
+}
+
+func filterByLocation(users []userCred, location, defaultLoc string) []userCred {
+	if location == "" {
+		return users
+	}
+	var filtered []userCred
+	for _, u := range users {
+		loc := u.Location
+		if loc == "" {
+			loc = defaultLoc
+		}
+		if loc == location {
+			filtered = append(filtered, u)
+		}
+	}
+	return filtered
+}
+
+func orDefault(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
 }
