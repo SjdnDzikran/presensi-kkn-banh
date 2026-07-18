@@ -65,6 +65,7 @@ type UnattendedItem struct {
 	ProgramTitle  string
 	SubTitle      string
 	Section       string
+	DateTime      string
 	AttendanceURL string
 }
 
@@ -125,6 +126,7 @@ func FetchUnattended(client *http.Client, username, password string) ([]Unattend
 						ProgramTitle:  p.title,
 						SubTitle:      sub.Title,
 						Section:       entry.Section,
+						DateTime:      sub.DateTime,
 						AttendanceURL: sub.AttendanceLink,
 					})
 				}

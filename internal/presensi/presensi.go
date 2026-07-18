@@ -266,6 +266,168 @@ func (l *LogbookPresensi) Run() *Summary {
 	return &Summary{Results: l.results}
 }
 
+type scheduledPost struct {
+	username   string
+	password   string
+	loc        *locations.Resolved
+	item       logbook.UnattendedItem
+	postAt     time.Time
+}
+
+func (l *LogbookPresensi) RunScheduled() *Summary {
+	l.results = nil
+
+	users, err := l.creds()
+	if err != nil {
+		slog.Error("failed to load users", "feature", "logbook", "error", err)
+		l.results = append(l.results, UserResult{Feature: "logbook", Status: "error", Detail: fmt.Sprintf("load users: %v", err)})
+		return &Summary{Results: l.results}
+	}
+
+	buffer := 15 * time.Minute
+
+	shuffleUsers(users)
+
+	var posts []scheduledPost
+	for _, u := range users {
+		locName := u.Location
+		if locName == "" {
+			locName = l.cfg.DefaultLocation
+		}
+		loc, ok := locations.ResolveByName(locName, l.cfg)
+		if !ok {
+			slog.Error("no location configured", "feature", "logbook", "username", u.Username)
+			l.mu.Lock()
+			l.results = append(l.results, UserResult{Username: u.Username, Feature: "logbook", Status: "error", Detail: "no location configured"})
+			l.mu.Unlock()
+			continue
+		}
+
+		if l.cfg.Settings.DryRun {
+			slog.Info("dry run, skipping logbook fetch", "feature", "logbook", "username", u.Username)
+			l.mu.Lock()
+			l.results = append(l.results, UserResult{Username: u.Username, Feature: "logbook", Status: "ok", Detail: "dry run"})
+			l.mu.Unlock()
+			continue
+		}
+
+		jar, _ := cookiejar.New(nil)
+		client := &http.Client{Jar: jar, Timeout: 30 * time.Second}
+
+		slog.Info("logging in to fetch logbook entries", "feature", "logbook", "username", u.Username)
+		if err := simaster.Login(client, u.Username, u.Password); err != nil {
+			slog.Error("login failed", "feature", "logbook", "username", u.Username, "error", err)
+			l.mu.Lock()
+			l.results = append(l.results, UserResult{Username: u.Username, Feature: "logbook", Status: "error", Detail: fmt.Sprintf("login: %v", err)})
+			l.mu.Unlock()
+			continue
+		}
+
+		items, err := logbook.FetchUnattended(client, u.Username, u.Password)
+		if err != nil {
+			slog.Error("fetch failed", "feature", "logbook", "username", u.Username, "error", err)
+			l.mu.Lock()
+			l.results = append(l.results, UserResult{Username: u.Username, Feature: "logbook", Status: "error", Detail: fmt.Sprintf("fetch: %v", err)})
+			l.mu.Unlock()
+			continue
+		}
+
+		slog.Info("found active presensi buttons", "feature", "logbook", "username", u.Username, "count", len(items))
+
+		for _, item := range items {
+			postAt := time.Now()
+			if start, end, err := logbook.ParseTimeWindow(item.DateTime); err == nil {
+				postAt = logbook.RandomTimeInWindow(start, end, buffer)
+			}
+			posts = append(posts, scheduledPost{
+				username: u.Username,
+				password: u.Password,
+				loc:      loc,
+				item:     item,
+				postAt:   postAt,
+			})
+		}
+	}
+
+	if len(posts) == 0 {
+		slog.Info("no active presensi buttons found", "feature", "logbook")
+		return &Summary{Results: l.results}
+	}
+
+	slog.Info("scheduling logbook presensi posts", "feature", "logbook", "total_posts", len(posts))
+
+	var wg sync.WaitGroup
+	for _, sp := range posts {
+		wg.Add(1)
+		go func(sp scheduledPost) {
+			defer wg.Done()
+
+			wait := time.Until(sp.postAt)
+			if wait > 0 {
+				slog.Info("scheduling post",
+					"feature", "logbook", "username", sp.username,
+					"entry", sp.item.SubTitle,
+					"post_at", sp.postAt.Format("15:04:05"),
+					"wait", wait.Round(time.Second).String(),
+				)
+				time.Sleep(wait)
+			}
+
+			ok := l.postSingleEntry(sp.username, sp.password, sp.loc, sp.item)
+			l.mu.Lock()
+			if ok {
+				l.results = append(l.results, UserResult{
+					Username: sp.username, Feature: "logbook",
+					Status: "ok", Detail: sp.item.SubTitle,
+				})
+			} else {
+				l.results = append(l.results, UserResult{
+					Username: sp.username, Feature: "logbook",
+					Status: "error", Detail: sp.item.SubTitle,
+				})
+			}
+			l.mu.Unlock()
+		}(sp)
+	}
+	wg.Wait()
+
+	posted := 0
+	for _, r := range l.results {
+		if r.Status == "ok" {
+			posted++
+		}
+	}
+	slog.Info("logbook scheduled run completed", "feature", "logbook", "posted", posted, "total", len(posts))
+
+	return &Summary{Results: l.results}
+}
+
+func (l *LogbookPresensi) postSingleEntry(username, password string, loc *locations.Resolved, item logbook.UnattendedItem) bool {
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar, Timeout: 30 * time.Second}
+
+	if err := simaster.Login(client, username, password); err != nil {
+		slog.Error("re-login failed for scheduled post", "feature", "logbook", "username", username, "entry", item.SubTitle, "error", err)
+		return false
+	}
+
+	token := getSimasterToken(client)
+	if token == "" {
+		slog.Error("no simasterUGM_token", "feature", "logbook", "username", username, "entry", item.SubTitle)
+		return false
+	}
+
+	rlat, rlng := randomPoint(loc.Latitude, loc.Longitude, loc.Radius)
+	ok, err := simaster.PostAttendance(client, token, item.AttendanceURL, rlat, rlng)
+	if err != nil || !ok {
+		slog.Error("failed to post attendance", "feature", "logbook", "username", username, "entry", item.SubTitle, "error", err)
+		return false
+	}
+
+	slog.Info("attendance posted", "feature", "logbook", "username", username, "entry", item.SubTitle, "section", item.Section)
+	return true
+}
+
 func (l *LogbookPresensi) processUser(username, password, userLocation string) UserResult {
 	locName := userLocation
 	if locName == "" {

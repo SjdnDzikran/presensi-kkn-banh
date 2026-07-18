@@ -42,3 +42,8 @@ schedule:
   time: "06:00"
   jitter_min: 120
   command: "kkn"
+
+schedule_logbook:
+  time: "04:00"
+  jitter_min: 60
+  command: "logbook"
