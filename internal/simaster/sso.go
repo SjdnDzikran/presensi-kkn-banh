@@ -39,24 +39,36 @@ type captchaSolver interface {
 }
 
 var (
-	ltTokenRe     = regexp.MustCompile(`name="lt"\s+value="([^"]+)"`)
-	captchaTokenRe = regexp.MustCompile(`name="simasterUGM_token"[^>]*value="([^"]+)"`)
+	inputTagRe  = regexp.MustCompile(`(?is)<input\b[^>]*>`)
+	attrRe      = regexp.MustCompile(`(?i)([a-zA-Z_:][a-zA-Z0-9_:\-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')`)
 )
 
 func extractLTToken(html string) (string, bool) {
-	m := ltTokenRe.FindStringSubmatch(html)
-	if m == nil {
-		return "", false
-	}
-	return m[1], true
+	return extractInputValue(html, "lt")
 }
 
 func extractCaptchaToken(html string) (string, bool) {
-	m := captchaTokenRe.FindStringSubmatch(html)
-	if m == nil {
-		return "", false
+	return extractInputValue(html, "simasterUGM_token")
+}
+
+func extractInputValue(html, name string) (string, bool) {
+	for _, tag := range inputTagRe.FindAllString(html, -1) {
+		attrs := map[string]string{}
+		for _, m := range attrRe.FindAllStringSubmatch(tag, -1) {
+			value := m[2]
+			if value == "" {
+				value = m[3]
+			}
+			attrs[strings.ToLower(m[1])] = value
+		}
+		if attrs["name"] == name {
+			value, ok := attrs["value"]
+			if ok {
+				return value, true
+			}
+		}
 	}
-	return m[1], true
+	return "", false
 }
 
 func isCaptchaRequired(rawURL string) bool {

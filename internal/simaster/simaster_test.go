@@ -69,6 +69,18 @@ func TestExtractCaptchaToken(t *testing.T) {
 			found: true,
 		},
 		{
+			name:  "token with single quotes",
+			html:  `<input type='hidden' name='simasterUGM_token' value='single-quote-token' />`,
+			want:  "single-quote-token",
+			found: true,
+		},
+		{
+			name:  "token with value before name",
+			html:  `<input value="reordered-token" type="hidden" name="simasterUGM_token" />`,
+			want:  "reordered-token",
+			found: true,
+		},
+		{
 			name:  "no captcha token",
 			html:  `<form><input type="text" name="captcha" /></form>`,
 			want:  "",
