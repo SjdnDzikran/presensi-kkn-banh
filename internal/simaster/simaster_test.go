@@ -295,6 +295,62 @@ func TestSSOLogin_CaptchaRequiredButNoSolver(t *testing.T) {
 	}
 }
 
+func TestSSOLogin_CaptchaURLRedirectsToBeranda(t *testing.T) {
+	const (
+		testUser = "testuser"
+		testPass = "testpass"
+		ltToken  = "LT-redirect-success"
+	)
+
+	var solverCalled bool
+	mockSolver := &mockCaptchaSolver{
+		result: "abcd",
+		onSolve: func() {
+			solverCalled = true
+		},
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ugmfw/signin_simaster/signin_proses", func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.RawQuery, "ticket=") {
+			http.Redirect(w, r, "/ugmfw/signin_simaster/captchasound_verification", http.StatusFound)
+			return
+		}
+		http.Redirect(w, r, "/cas/login?service=/ugmfw/signin_simaster/signin_proses", http.StatusFound)
+	})
+	mux.HandleFunc("/cas/login", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			http.Redirect(w, r, "/ugmfw/signin_simaster/signin_proses?ticket=ST-redirect-ticket", http.StatusFound)
+			return
+		}
+		w.Write([]byte(`<form><input type="hidden" name="lt" value="` + ltToken + `" /></form>`))
+	})
+	mux.HandleFunc("/ugmfw/signin_simaster/captchasound_verification", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/beranda", http.StatusFound)
+	})
+	mux.HandleFunc("/beranda", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("<html><body>Welcome</body></html>"))
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	client := &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	err := ssoLogin(srv.URL, client, testUser, testPass, mockSolver)
+	if err != nil {
+		t.Fatalf("ssoLogin() error = %v", err)
+	}
+	if solverCalled {
+		t.Fatal("captcha solver should not be called when captcha URL redirects to beranda")
+	}
+}
+
 type mockCaptchaSolver struct {
 	result  string
 	onSolve func()
