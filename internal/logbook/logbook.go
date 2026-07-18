@@ -64,6 +64,7 @@ type Result struct {
 type UnattendedItem struct {
 	ProgramTitle  string
 	SubTitle      string
+	Section       string
 	AttendanceURL string
 }
 
@@ -105,6 +106,7 @@ func FetchUnattended(client *http.Client, username, password string) ([]Unattend
 	wg.Wait()
 
 	var unattended []UnattendedItem
+	seenBantu := make(map[string]bool)
 	for i, p := range programs {
 		if results[i].err != nil {
 			continue
@@ -112,9 +114,17 @@ func FetchUnattended(client *http.Client, username, password string) ([]Unattend
 		for _, entry := range results[i].entries {
 			for _, sub := range entry.SubEntries {
 				if !sub.IsAttended && sub.AttendanceLink != "" {
+					if entry.Section == SectionBantu {
+						key := sub.Title + "|" + sub.DateTime
+						if seenBantu[key] {
+							continue
+						}
+						seenBantu[key] = true
+					}
 					unattended = append(unattended, UnattendedItem{
 						ProgramTitle:  p.title,
 						SubTitle:      sub.Title,
+						Section:       entry.Section,
 						AttendanceURL: sub.AttendanceLink,
 					})
 				}
