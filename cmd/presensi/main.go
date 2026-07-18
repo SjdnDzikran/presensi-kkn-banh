@@ -223,8 +223,10 @@ func scheduleLoop(ctx context.Context, cfg *config.Config, sched config.Schedule
 			"wait_duration", wait.Round(time.Second).String(),
 		)
 
+		timer := time.NewTimer(wait)
 		select {
-		case <-time.After(wait):
+		case <-timer.C:
+			timer.Stop()
 			slog.Info("run triggered", "name", name)
 			start := time.Now()
 			summary := run()
@@ -242,6 +244,9 @@ func scheduleLoop(ctx context.Context, cfg *config.Config, sched config.Schedule
 				"duration", elapsed.String(),
 			)
 		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
 			slog.Info("shutting down schedule", "name", name)
 			return
 		}
