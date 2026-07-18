@@ -216,6 +216,28 @@ func ssoLogin(base string, client *http.Client, username, password string, solve
 		}
 
 		if isCaptchaRequired(nextURL) {
+			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+				location := resp.Header.Get("Location")
+				io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+
+				if location == "" {
+					return fmt.Errorf("sso: captcha redirect missing location")
+				}
+
+				redirectURL := resolveLocation(nextURL, location)
+				switch captchaVerifyResult(redirectURL) {
+				case captchaSuccess:
+					break
+				case captchaSessionLost:
+					return fmt.Errorf("sso: session lost before captcha page loaded")
+				default:
+					ticketURL = redirectURL
+					continue
+				}
+				break
+			}
+
 			body, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
 
