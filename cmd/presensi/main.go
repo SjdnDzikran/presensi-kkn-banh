@@ -85,12 +85,19 @@ func main() {
 	}
 }
 
-func execute(cfg *config.Config, store *db.Store, cmd string) *presensi.Summary {
+func execute(cfg *config.Config, store *db.Store, cmd string, locations ...string) *presensi.Summary {
+	loc := ""
+	if len(locations) > 0 {
+		loc = locations[0]
+	}
 	switch cmd {
 	case "kkn":
 		p := presensi.NewKKN(cfg)
 		if store != nil {
 			p.UseDB(store)
+		}
+		if loc != "" {
+			p.WithLocation(loc)
 		}
 		return p.Run()
 	case "logbook":
@@ -98,17 +105,26 @@ func execute(cfg *config.Config, store *db.Store, cmd string) *presensi.Summary 
 		if store != nil {
 			p.UseDB(store)
 		}
+		if loc != "" {
+			p.WithLocation(loc)
+		}
 		return p.Run()
 	case "all":
 		k := presensi.NewKKN(cfg)
 		if store != nil {
 			k.UseDB(store)
 		}
+		if loc != "" {
+			k.WithLocation(loc)
+		}
 		kknResult := k.Run()
 
 		l := presensi.NewLogbook(cfg)
 		if store != nil {
 			l.UseDB(store)
+		}
+		if loc != "" {
+			l.WithLocation(loc)
 		}
 		logbookResult := l.Run()
 
@@ -122,10 +138,17 @@ func execute(cfg *config.Config, store *db.Store, cmd string) *presensi.Summary 
 	}
 }
 
-func executeLogbookScheduled(cfg *config.Config, store *db.Store) *presensi.Summary {
+func executeLogbookScheduled(cfg *config.Config, store *db.Store, locations ...string) *presensi.Summary {
+	loc := ""
+	if len(locations) > 0 {
+		loc = locations[0]
+	}
 	l := presensi.NewLogbook(cfg)
 	if store != nil {
 		l.UseDB(store)
+	}
+	if loc != "" {
+		l.WithLocation(loc)
 	}
 	return l.RunScheduled()
 }
@@ -141,21 +164,40 @@ func runScheduler(cfg *config.Config, store *db.Store) {
 
 	var wg sync.WaitGroup
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		scheduleLoop(ctx, cfg, cfg.Schedule, "kkn", func() *presensi.Summary {
-			return execute(cfg, store, "kkn")
-		})
-	}()
+	locations := make([]string, 0, len(cfg.Locations))
+	for name := range cfg.Locations {
+		locations = append(locations, name)
+	}
+	if len(locations) == 0 {
+		locations = append(locations, "")
+	}
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		scheduleLoop(ctx, cfg, cfg.ScheduleLogbook, "logbook", func() *presensi.Summary {
-			return executeLogbookScheduled(cfg, store)
-		})
-	}()
+	for _, locName := range locations {
+		l := locName
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			name := "kkn"
+			if l != "" {
+				name = "kkn-" + l
+			}
+			scheduleLoop(ctx, cfg, cfg.Schedule, name, func() *presensi.Summary {
+				return execute(cfg, store, "kkn", l)
+			})
+		}()
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			name := "logbook"
+			if l != "" {
+				name = "logbook-" + l
+			}
+			scheduleLoop(ctx, cfg, cfg.ScheduleLogbook, name, func() *presensi.Summary {
+				return executeLogbookScheduled(cfg, store, l)
+			})
+		}()
+	}
 
 	wg.Wait()
 }
