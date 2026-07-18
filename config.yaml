@@ -40,7 +40,7 @@ settings:
 
 schedule:
   time: "06:00"
-  jitter_min: 120
+  jitter_min: 180
   command: "kkn"
 
 schedule_logbook:
