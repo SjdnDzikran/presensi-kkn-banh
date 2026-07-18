@@ -141,28 +141,6 @@ func runScheduler(cfg *config.Config, store *db.Store) {
 
 	var wg sync.WaitGroup
 
-	if !cfg.Settings.DryRun {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			slog.Info("first run on scheduler start", "name", "kkn")
-			s := execute(cfg, store, "kkn")
-			ok, fail := countResults(s)
-			slog.Info("first run completed", "name", "kkn", "ok", ok, "failed", fail)
-		}()
-
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			slog.Info("first run on scheduler start", "name", "logbook")
-			s := executeLogbookScheduled(cfg, store)
-			ok, fail := countResults(s)
-			slog.Info("first run completed", "name", "logbook", "ok", ok, "failed", fail)
-		}()
-
-		wg.Wait()
-	}
-
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
