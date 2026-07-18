@@ -19,6 +19,7 @@ import (
 	"presensi/internal/simaster"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -121,6 +122,14 @@ func execute(cfg *config.Config, store *db.Store, cmd string) *presensi.Summary 
 	}
 }
 
+func executeLogbookScheduled(cfg *config.Config, store *db.Store) *presensi.Summary {
+	l := presensi.NewLogbook(cfg)
+	if store != nil {
+		l.UseDB(store)
+	}
+	return l.RunScheduled()
+}
+
 func runScheduler(cfg *config.Config, store *db.Store) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -130,8 +139,50 @@ func runScheduler(cfg *config.Config, store *db.Store) {
 		os.Exit(1)
 	}
 
-	sched := cfg.Schedule
+	var wg sync.WaitGroup
 
+	if !cfg.Settings.DryRun {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			slog.Info("first run on scheduler start", "name", "kkn")
+			s := execute(cfg, store, "kkn")
+			ok, fail := countResults(s)
+			slog.Info("first run completed", "name", "kkn", "ok", ok, "failed", fail)
+		}()
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			slog.Info("first run on scheduler start", "name", "logbook")
+			s := executeLogbookScheduled(cfg, store)
+			ok, fail := countResults(s)
+			slog.Info("first run completed", "name", "logbook", "ok", ok, "failed", fail)
+		}()
+
+		wg.Wait()
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		scheduleLoop(ctx, cfg, cfg.Schedule, "kkn", func() *presensi.Summary {
+			return execute(cfg, store, "kkn")
+		})
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		scheduleLoop(ctx, cfg, cfg.ScheduleLogbook, "logbook", func() *presensi.Summary {
+			return executeLogbookScheduled(cfg, store)
+		})
+	}()
+
+	wg.Wait()
+}
+
+func scheduleLoop(ctx context.Context, cfg *config.Config, sched config.Schedule, name string, run func() *presensi.Summary) {
 	hour, min := 6, 0
 	if parts := strings.Split(sched.Time, ":"); len(parts) == 2 {
 		if h, err := strconv.Atoi(parts[0]); err == nil {
@@ -147,16 +198,11 @@ func runScheduler(cfg *config.Config, store *db.Store) {
 		jitterMin = 120
 	}
 
-	runCmd := sched.Command
-	if runCmd == "" {
-		runCmd = "kkn"
-	}
-
 	schedTime := fmt.Sprintf("%02d:%02d", hour, min)
-	slog.Info("presensi scheduler started",
-		"command", runCmd,
-		"schedule_time", schedTime,
-		"max_jitter_min", jitterMin,
+	slog.Info("schedule started",
+		"name", name,
+		"time", schedTime,
+		"jitter_min", jitterMin,
 		"dry_run", cfg.Settings.DryRun,
 	)
 
@@ -168,22 +214,20 @@ func runScheduler(cfg *config.Config, store *db.Store) {
 		}
 
 		jitterSec := rand.Intn(jitterMin * 60)
-		jitter := time.Duration(jitterSec) * time.Second
-		next := base.Add(jitter)
+		next := base.Add(time.Duration(jitterSec) * time.Second)
 		wait := time.Until(next)
 
 		slog.Info("next run scheduled",
-			"command", runCmd,
+			"name", name,
 			"trigger_at", next.Format("2006-01-02 15:04:05"),
 			"wait_duration", wait.Round(time.Second).String(),
-			"random_jitter", (time.Duration(jitterSec) * time.Second).Round(time.Second).String(),
 		)
 
 		select {
 		case <-time.After(wait):
-			slog.Info("run triggered", "command", runCmd)
+			slog.Info("run triggered", "name", name)
 			start := time.Now()
-			summary := execute(cfg, store, runCmd)
+			summary := run()
 			elapsed := time.Since(start).Round(time.Second)
 
 			if err := writeResult(summary); err != nil {
@@ -192,13 +236,13 @@ func runScheduler(cfg *config.Config, store *db.Store) {
 
 			ok, fail := countResults(summary)
 			slog.Info("run completed",
-				"command", runCmd,
+				"name", name,
 				"ok", ok,
 				"failed", fail,
 				"duration", elapsed.String(),
 			)
 		case <-ctx.Done():
-			slog.Info("shutting down scheduler", "reason", "interrupt signal")
+			slog.Info("shutting down schedule", "name", name)
 			return
 		}
 	}

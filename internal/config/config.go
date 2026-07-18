@@ -39,6 +39,7 @@ type Config struct {
 	DefaultLocation string              `yaml:"default_location,omitempty"`
 	Settings        Settings            `yaml:"settings"`
 	Schedule        Schedule            `yaml:"schedule"`
+	ScheduleLogbook Schedule            `yaml:"schedule_logbook"`
 }
 
 func Default() Config {
@@ -55,6 +56,11 @@ func Default() Config {
 			Time:      "06:00",
 			JitterMin: 120,
 			Command:   "kkn",
+		},
+		ScheduleLogbook: Schedule{
+			Time:      "04:00",
+			JitterMin: 60,
+			Command:   "logbook",
 		},
 	}
 }
