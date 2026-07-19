@@ -20,6 +20,8 @@ import (
 	"time"
 )
 
+const simasterKKNPageURL = "https://simaster.ugm.ac.id/kkn/kkn"
+
 func randomPoint(lat, lng float64, radius int) (float64, float64) {
 	angle := rand.Float64() * 2 * math.Pi
 	dist := math.Sqrt(rand.Float64()) * float64(radius)
@@ -429,9 +431,9 @@ func (l *LogbookPresensi) postSingleEntry(username, password string, loc *locati
 		return false
 	}
 
-	token := getSimasterToken(client)
-	if token == "" {
-		slog.Error("no simasterUGM_token", "feature", "logbook", "username", username, "entry", item.SubTitle)
+	token, err := ensureSimasterToken(client, warmupSimasterSession)
+	if err != nil {
+		slog.Error("no simasterUGM_cookie", "feature", "logbook", "username", username, "entry", item.SubTitle, "error", err)
 		return false
 	}
 
@@ -535,6 +537,32 @@ func getSimasterToken(client *http.Client) string {
 		}
 	}
 	return ""
+}
+
+func ensureSimasterToken(client *http.Client, warmup func(*http.Client) error) (string, error) {
+	token := getSimasterToken(client)
+	if token != "" {
+		return token, nil
+	}
+	if warmup != nil {
+		if err := warmup(client); err != nil {
+			return "", err
+		}
+	}
+	token = getSimasterToken(client)
+	if token == "" {
+		return "", fmt.Errorf("simasterUGM_cookie not found after login warm-up")
+	}
+	return token, nil
+}
+
+func warmupSimasterSession(client *http.Client) error {
+	resp, err := client.Get(simasterKKNPageURL)
+	if err != nil {
+		return fmt.Errorf("warm up simaster session: %w", err)
+	}
+	defer resp.Body.Close()
+	return nil
 }
 
 func filterByLocation(users []userCred, location, defaultLoc string) []userCred {
