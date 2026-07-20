@@ -7,6 +7,19 @@ import (
 	"testing"
 )
 
+func TestFilterByLocation_MatchesCaseInsensitiveLocation(t *testing.T) {
+	users := []userCred{{Username: "alviannomuhammadrasyied", Location: "Mrico"}}
+
+	filtered := filterByLocation(users, "mrico", "ketos")
+
+	if len(filtered) != 1 {
+		t.Fatalf("filterByLocation() returned %d users, want 1", len(filtered))
+	}
+	if filtered[0].Username != "alviannomuhammadrasyied" {
+		t.Fatalf("filterByLocation() kept %q, want %q", filtered[0].Username, "alviannomuhammadrasyied")
+	}
+}
+
 func TestEnsureSimasterToken_ReturnsExistingCookie(t *testing.T) {
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar}
