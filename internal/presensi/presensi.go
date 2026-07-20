@@ -16,6 +16,7 @@ import (
 	"presensi/internal/logbook"
 	"presensi/internal/oauth"
 	"presensi/internal/simaster"
+	"strings"
 	"sync"
 	"time"
 )
@@ -569,13 +570,14 @@ func filterByLocation(users []userCred, location, defaultLoc string) []userCred 
 	if location == "" {
 		return users
 	}
+	target := strings.ToLower(location)
 	var filtered []userCred
 	for _, u := range users {
 		loc := u.Location
 		if loc == "" {
 			loc = defaultLoc
 		}
-		if loc == location {
+		if strings.ToLower(loc) == target {
 			filtered = append(filtered, u)
 		}
 	}
