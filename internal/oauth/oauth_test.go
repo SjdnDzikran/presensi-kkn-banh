@@ -96,3 +96,57 @@ func TestRefreshReturnsErrorOnEmptyToken(t *testing.T) {
 		t.Errorf("error: want 'no access_token', got %v", err)
 	}
 }
+
+func TestInitFromEnvFailsClosed(t *testing.T) {
+	origID, origSecret := clientID, clientSecret
+	defer func() { clientID, clientSecret = origID, origSecret }()
+
+	t.Setenv("SIMASTER_CLIENT_ID", "")
+	t.Setenv("SIMASTER_CLIENT_SECRET", "")
+	if err := InitFromEnv(); err == nil {
+		t.Fatal("expected error when credentials are unset")
+	}
+
+	t.Setenv("SIMASTER_CLIENT_ID", "test-id")
+	t.Setenv("SIMASTER_CLIENT_SECRET", "")
+	if err := InitFromEnv(); err == nil {
+		t.Fatal("expected error when only the client secret is unset")
+	}
+}
+
+func TestInitFromEnvLoadsCredentialsIntoTokenRequest(t *testing.T) {
+	origID, origSecret := clientID, clientSecret
+	defer func() { clientID, clientSecret = origID, origSecret }()
+
+	var got url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got, _ = url.ParseQuery(string(body))
+		json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "new-access",
+			"refresh_token": "new-refresh",
+			"expires_in":    3600,
+		})
+	}))
+	defer srv.Close()
+
+	origBase := oauthBaseURL
+	oauthBaseURL = srv.URL
+	defer func() { oauthBaseURL = origBase }()
+
+	t.Setenv("SIMASTER_CLIENT_ID", "env-client-id")
+	t.Setenv("SIMASTER_CLIENT_SECRET", "env-client-secret")
+	if err := InitFromEnv(); err != nil {
+		t.Fatalf("InitFromEnv: %v", err)
+	}
+
+	if _, err := NewClient().Refresh("some-refresh-token"); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if got.Get("client_id") != "env-client-id" {
+		t.Errorf("client_id: want env-client-id, got %q", got.Get("client_id"))
+	}
+	if got.Get("client_secret") != "env-client-secret" {
+		t.Errorf("client_secret: want env-client-secret, got %q", got.Get("client_secret"))
+	}
+}
