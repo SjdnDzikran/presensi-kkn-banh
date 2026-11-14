@@ -7,20 +7,46 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
 )
 
 const (
-	clientID     = "e6abd4e380a5462e83873fe22ab8c219yVaU"
-	clientSecret = "THFnhmQ6jckSWWzV6m9Mj78CexLCKjd009f4h9gQaIo8fUUULOhWP7DD"
-	redirectURI  = "id.ac.ugm.student.vnext.simaster://oauth2"
+	redirectURI = "id.ac.ugm.student.vnext.simaster://oauth2"
 
 	ssoBaseURL = "https://sso.ugm.ac.id"
+
+	clientIDEnv     = "SIMASTER_CLIENT_ID"
+	clientSecretEnv = "SIMASTER_CLIENT_SECRET"
+)
+
+// clientID and clientSecret hold the Simaster OAuth client credentials. Load
+// them once at startup with InitFromEnv.
+var (
+	clientID     string
+	clientSecret string
 )
 
 var oauthBaseURL = "https://oauth.simaster.ugm.ac.id"
+
+// InitFromEnv loads the Simaster OAuth client credentials from the environment.
+// It returns an error when either variable is empty, so the process fails closed
+// instead of sending an empty credential to the SSO token endpoint.
+func InitFromEnv() error {
+	id := os.Getenv(clientIDEnv)
+	if id == "" {
+		return fmt.Errorf("%s is not set", clientIDEnv)
+	}
+	secret := os.Getenv(clientSecretEnv)
+	if secret == "" {
+		return fmt.Errorf("%s is not set", clientSecretEnv)
+	}
+	clientID = id
+	clientSecret = secret
+	return nil
+}
 
 type TokenPair struct {
 	AccessToken  string

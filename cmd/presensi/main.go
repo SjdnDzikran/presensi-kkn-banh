@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"presensi/internal/config"
 	"presensi/internal/db"
+	"presensi/internal/oauth"
 	"presensi/internal/presensi"
 	"presensi/internal/simaster"
 	"strconv"
@@ -60,6 +61,11 @@ func main() {
 	}
 	if maybeStore != nil {
 		defer maybeStore.Close()
+	}
+
+	if err := oauth.InitFromEnv(); err != nil {
+		slog.Error("failed to load Simaster OAuth credentials", "error", err)
+		os.Exit(1)
 	}
 
 	if err := simaster.InitSolverFromEnv(); err != nil {
