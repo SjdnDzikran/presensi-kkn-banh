@@ -1,15 +1,16 @@
-# Option A: File-based users (simple, passwords in this file)
+# Accounts live here — one entry per mahasiswa. No database anymore.
+# Passwords are in plain text in this file, so:
+#   - never commit it to a public repo, or
+#   - keep the whole file in the CONFIG_YAML GitHub secret instead
+#     (the workflow overwrites config.yaml with the secret when present).
+#
 # users:
 #   alice:
 #     password: "alice_secret"
-#     location: desa_a
+#     location: ketos
 #   bob:
 #     password: "bob_secret"
-#     location: desa_b
-
-# Option B: Database-backed users (passwords encrypted in PostgreSQL)
-# Set env vars: DATABASE_URL and ENCRYPTION_KEY (openssl rand -hex 32)
-# Then manage users via: presensi db add-user <username>
+#     location: mrico
 
 locations:
   ketos:
@@ -37,6 +38,10 @@ settings:
   retry_backoff: 2.0
   throttle_min: 5
   throttle_max: 10
+  # `presensi cron`: random wait (minutes) before EACH village, including the
+  # first one right after the GitHub Actions trigger. Villages run sequentially.
+  village_wait_min: 20
+  village_wait_max: 90
 
 schedule:
   time: "06:00"

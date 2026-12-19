@@ -19,12 +19,14 @@ type Location struct {
 }
 
 type Settings struct {
-	Idempotent   bool    `yaml:"idempotent"`
-	DryRun       bool    `yaml:"dry_run"`
-	MaxRetries   int     `yaml:"max_retries"`
-	RetryBackoff float64 `yaml:"retry_backoff"`
-	ThrottleMin  int     `yaml:"throttle_min"`
-	ThrottleMax  int     `yaml:"throttle_max"`
+	Idempotent     bool    `yaml:"idempotent"`
+	DryRun         bool    `yaml:"dry_run"`
+	MaxRetries     int     `yaml:"max_retries"`
+	RetryBackoff   float64 `yaml:"retry_backoff"`
+	ThrottleMin    int     `yaml:"throttle_min"`
+	ThrottleMax    int     `yaml:"throttle_max"`
+	VillageWaitMin int     `yaml:"village_wait_min"`
+	VillageWaitMax int     `yaml:"village_wait_max"`
 }
 
 type Schedule struct {
@@ -45,12 +47,14 @@ type Config struct {
 func Default() Config {
 	return Config{
 		Settings: Settings{
-			Idempotent:   true,
-			DryRun:       false,
-			MaxRetries:   3,
-			RetryBackoff: 2.0,
-			ThrottleMin:  5,
-			ThrottleMax:  10,
+			Idempotent:     true,
+			DryRun:         false,
+			MaxRetries:     3,
+			RetryBackoff:   2.0,
+			ThrottleMin:    5,
+			ThrottleMax:    10,
+			VillageWaitMin: 20,
+			VillageWaitMax: 90,
 		},
 		Schedule: Schedule{
 			Time:      "06:00",

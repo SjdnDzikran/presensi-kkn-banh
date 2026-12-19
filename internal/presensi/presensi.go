@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"presensi/internal/checkpoint"
 	"presensi/internal/config"
-	"presensi/internal/db"
 	"presensi/internal/locations"
 	"presensi/internal/logbook"
 	"presensi/internal/oauth"
@@ -69,24 +68,9 @@ func credsFromConfig(cfg *config.Config) credentialProvider {
 	}
 }
 
-func credsFromDB(store *db.Store) credentialProvider {
-	return func() ([]userCred, error) {
-		dbUsers, err := store.LoadUsers()
-		if err != nil {
-			return nil, err
-		}
-		users := make([]userCred, len(dbUsers))
-		for i, u := range dbUsers {
-			users[i] = userCred{Username: u.Username, Password: u.Password, Location: u.Location}
-		}
-		return users, nil
-	}
-}
-
 type KKNPresensi struct {
 	cfg      *config.Config
 	creds    credentialProvider
-	store    *db.Store
 	results  []UserResult
 	mu       sync.Mutex
 	location string
@@ -94,12 +78,6 @@ type KKNPresensi struct {
 
 func NewKKN(cfg *config.Config) *KKNPresensi {
 	return &KKNPresensi{cfg: cfg, creds: credsFromConfig(cfg)}
-}
-
-func (k *KKNPresensi) UseDB(store *db.Store) *KKNPresensi {
-	k.creds = credsFromDB(store)
-	k.store = store
-	return k
 }
 
 func (k *KKNPresensi) WithLocation(location string) *KKNPresensi {
@@ -175,7 +153,7 @@ func (k *KKNPresensi) processUser(username, password, userLocation string) UserR
 		var expErr *checkpoint.TokenExpiredError
 		if errors.As(err, &expErr) {
 			slog.Warn("token expired during check-in, re-logging in", "feature", "kkn", "username", username)
-			token, err = k.loginAndStore(username, password)
+			token, err = k.getToken(username, password)
 			if err != nil {
 				slog.Error("re-login failed", "feature", "kkn", "username", username, "error", err)
 				return UserResult{Username: username, Feature: "kkn", Status: "error", Detail: fmt.Sprintf("re-login: %v", err)}
@@ -193,34 +171,10 @@ func (k *KKNPresensi) processUser(username, password, userLocation string) UserR
 }
 
 func (k *KKNPresensi) getToken(username, password string) (string, error) {
-	if k.store != nil {
-		if stored, err := k.store.LoadToken(username); err == nil && stored != nil {
-			if time.Until(stored.ExpiresAt) > 5*time.Minute {
-				slog.Info("using cached token", "feature", "kkn", "username", username)
-				return stored.AccessToken, nil
-			}
-			if stored.RefreshToken != "" {
-				if refreshed, err := oauth.NewClient().Refresh(stored.RefreshToken); err == nil {
-					slog.Info("token refreshed", "feature", "kkn", "username", username)
-					k.store.SaveToken(username, refreshed)
-					return refreshed.AccessToken, nil
-				}
-			}
-		}
-	}
-	return k.loginAndStore(username, password)
-}
-
-func (k *KKNPresensi) loginAndStore(username, password string) (string, error) {
 	slog.Info("logging in via oauth", "feature", "kkn", "username", username)
 	pair, err := oauth.NewClient().Login(username, password)
 	if err != nil {
 		return "", err
-	}
-	if k.store != nil {
-		if err := k.store.SaveToken(username, pair); err != nil {
-			slog.Warn("failed to save token", "feature", "kkn", "username", username, "error", err)
-		}
 	}
 	return pair.AccessToken, nil
 }
@@ -245,11 +199,6 @@ type LogbookPresensi struct {
 
 func NewLogbook(cfg *config.Config) *LogbookPresensi {
 	return &LogbookPresensi{cfg: cfg, creds: credsFromConfig(cfg)}
-}
-
-func (l *LogbookPresensi) UseDB(store *db.Store) *LogbookPresensi {
-	l.creds = credsFromDB(store)
-	return l
 }
 
 func (l *LogbookPresensi) WithLocation(location string) *LogbookPresensi {

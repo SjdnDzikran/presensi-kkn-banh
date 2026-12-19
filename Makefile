@@ -1,6 +1,5 @@
-.PHONY: kkn logbook all build migrate-up docker \
-	dkrn dkrn-cron \
-	tambah-mahasiswa daftar-mahasiswa hapus-mahasiswa ubah-mahasiswa
+.PHONY: kkn logbook all cron build docker \
+	dkrn dkrn-cron
 
 BINARY=presensi
 
@@ -22,14 +21,17 @@ all:
 	set +a; \
 	go run ./cmd/presensi all
 
-build:
-	CGO_ENABLED=0 go build -o $(BINARY) ./cmd/presensi
-
-migrate-up:
+# One-shot run designed for CI (GitHub Actions): waits a random
+# village_wait_min..village_wait_max minutes before each village,
+# then runs schedule.command (kkn by default, or CRON_COMMAND).
+cron:
 	@set -a; \
 	[ -f .env ] && . ./.env; \
 	set +a; \
-	go run ./cmd/migrateup
+	go run ./cmd/presensi cron
+
+build:
+	CGO_ENABLED=0 go build -o $(BINARY) ./cmd/presensi
 
 docker:
 	docker build -t $(BINARY) .
@@ -44,27 +46,3 @@ dkrn-cron:
 		-v $(PWD)/config.yaml:/app/config.yaml \
 		-v $(PWD)/reports:/app/reports \
 		$(BINARY)
-
-tambah-mahasiswa:
-	@set -a; \
-	[ -f .env ] && . ./.env; \
-	set +a; \
-	go run ./cmd/presensi db tambah
-
-daftar-mahasiswa:
-	@set -a; \
-	[ -f .env ] && . ./.env; \
-	set +a; \
-	go run ./cmd/presensi db daftar
-
-hapus-mahasiswa:
-	@set -a; \
-	[ -f .env ] && . ./.env; \
-	set +a; \
-	go run ./cmd/presensi db hapus $(username)
-
-ubah-mahasiswa:
-	@set -a; \
-	[ -f .env ] && . ./.env; \
-	set +a; \
-	go run ./cmd/presensi db ubah $(username)

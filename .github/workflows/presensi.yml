@@ -1,0 +1,77 @@
+name: presensi
+
+on:
+  schedule:
+    # GitHub cron is UTC. 23:00 UTC = 06:00 WIB (Asia/Jakarta).
+    # The run itself then sleeps a random 20-90 minutes before each village.
+    - cron: "0 23 * * *"
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "Feature to run"
+        type: choice
+        default: kkn
+        options:
+          - kkn
+          - logbook
+          - all
+
+concurrency:
+  group: presensi
+  cancel-in-progress: false
+
+jobs:
+  presensi:
+    runs-on: ubuntu-latest
+    # GitHub hosted runners cap jobs at 6h (360 min). Each village can wait up
+    # to village_wait_max minutes, so keep villages * wait_max well below 350.
+    timeout-minutes: 350
+    env:
+      TZ: Asia/Jakarta
+      ONNXRUNTIME_LIB_PATH: ${{ github.workspace }}/lib/libonnxruntime.so
+      DDDDOCR_MODEL_PATH: ${{ github.workspace }}/ddddocr_weights/common.onnx
+      DDDDOCR_DICT_PATH: ${{ github.workspace }}/ddddocr_weights/dict.txt
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download captcha solver assets
+        run: |
+          mkdir -p lib ddddocr_weights
+          curl -fsSL -o lib/libonnxruntime.so \
+            "https://huggingface.co/getcharzp/go-ocr/resolve/main/lib/onnxruntime_amd64.so"
+          curl -fsSL -o ddddocr_weights/common.onnx \
+            "https://huggingface.co/getcharzp/go-ocr/resolve/main/ddddocr_weights/common.onnx"
+          curl -fsSL -o ddddocr_weights/dict.txt \
+            "https://huggingface.co/getcharzp/go-ocr/resolve/main/ddddocr_weights/dict.txt"
+
+      - name: Prepare config
+        env:
+          CONFIG_YAML: ${{ secrets.CONFIG_YAML }}
+        run: |
+          if [ -n "$CONFIG_YAML" ]; then
+            printf '%s\n' "$CONFIG_YAML" > config.yaml
+            echo "config.yaml written from CONFIG_YAML secret"
+          else
+            echo "No CONFIG_YAML secret found; using config.yaml from the repo."
+            echo "Accounts with passwords live in that file — make sure this repo is private."
+          fi
+
+      - name: Build
+        run: go build -o presensi ./cmd/presensi
+
+      - name: Run presensi (sequential villages, random waits)
+        run: ./presensi cron "${{ inputs.command || 'kkn' }}"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: result
+          path: reports/result.json
+          if-no-files-found: ignore
+          retention-days: 30

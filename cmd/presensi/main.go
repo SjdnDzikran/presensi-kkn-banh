@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,9 +13,9 @@ import (
 	"os"
 	"os/signal"
 	"presensi/internal/config"
-	"presensi/internal/db"
 	"presensi/internal/presensi"
 	"presensi/internal/simaster"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,23 +27,17 @@ func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, nil)))
 
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: presensi <kkn|logbook|all|schedule|db> [--config path]")
+		fmt.Fprintln(os.Stderr, "usage: presensi <kkn|logbook|all|schedule|cron> [--config path]")
 		os.Exit(1)
 	}
 
 	cmd := os.Args[1]
 	cfgPath := "config.yaml"
-	extraFlags := os.Args[2:]
 
 	for i, a := range os.Args {
 		if a == "--config" && i+1 < len(os.Args) {
 			cfgPath = os.Args[i+1]
 		}
-	}
-
-	if cmd == "db" {
-		runDB(cfgPath, extraFlags)
-		return
 	}
 
 	cfg, err := config.Load(cfgPath)
@@ -53,26 +46,22 @@ func main() {
 		os.Exit(1)
 	}
 
-	maybeStore, err := openStore(cfg)
-	if err != nil {
-		slog.Error("failed to connect database", "error", err)
-		os.Exit(1)
-	}
-	if maybeStore != nil {
-		defer maybeStore.Close()
-	}
-
 	if err := simaster.InitSolverFromEnv(); err != nil {
 		slog.Warn("captcha solver not available, SSO captcha will fail if needed", "error", err)
 	}
 
+	if cmd == "cron" {
+		runCron(cfg)
+		return
+	}
+
 	if cmd == "schedule" {
-		runScheduler(cfg, maybeStore)
+		runScheduler(cfg)
 		return
 	}
 
 	slog.Info("running one-shot command", "command", cmd)
-	summary := execute(cfg, maybeStore, cmd)
+	summary := execute(cfg, cmd)
 
 	if err := writeResult(summary); err != nil {
 		slog.Error("failed to write result.json", "error", err)
@@ -85,7 +74,7 @@ func main() {
 	}
 }
 
-func execute(cfg *config.Config, store *db.Store, cmd string, locations ...string) *presensi.Summary {
+func execute(cfg *config.Config, cmd string, locations ...string) *presensi.Summary {
 	loc := ""
 	if len(locations) > 0 {
 		loc = locations[0]
@@ -93,36 +82,24 @@ func execute(cfg *config.Config, store *db.Store, cmd string, locations ...strin
 	switch cmd {
 	case "kkn":
 		p := presensi.NewKKN(cfg)
-		if store != nil {
-			p.UseDB(store)
-		}
 		if loc != "" {
 			p.WithLocation(loc)
 		}
 		return p.Run()
 	case "logbook":
 		p := presensi.NewLogbook(cfg)
-		if store != nil {
-			p.UseDB(store)
-		}
 		if loc != "" {
 			p.WithLocation(loc)
 		}
 		return p.Run()
 	case "all":
 		k := presensi.NewKKN(cfg)
-		if store != nil {
-			k.UseDB(store)
-		}
 		if loc != "" {
 			k.WithLocation(loc)
 		}
 		kknResult := k.Run()
 
 		l := presensi.NewLogbook(cfg)
-		if store != nil {
-			l.UseDB(store)
-		}
 		if loc != "" {
 			l.WithLocation(loc)
 		}
@@ -132,28 +109,143 @@ func execute(cfg *config.Config, store *db.Store, cmd string, locations ...strin
 			Results: append(kknResult.Results, logbookResult.Results...),
 		}
 	default:
-		slog.Error("unknown command", "command", cmd, "valid", "kkn, logbook, all, schedule, db")
+		slog.Error("unknown command", "command", cmd, "valid", "kkn, logbook, all, schedule, cron")
 		os.Exit(1)
 		return nil
 	}
 }
 
-func executeLogbookScheduled(cfg *config.Config, store *db.Store, locations ...string) *presensi.Summary {
+func executeLogbookScheduled(cfg *config.Config, locations ...string) *presensi.Summary {
 	loc := ""
 	if len(locations) > 0 {
 		loc = locations[0]
 	}
 	l := presensi.NewLogbook(cfg)
-	if store != nil {
-		l.UseDB(store)
-	}
 	if loc != "" {
 		l.WithLocation(loc)
 	}
 	return l.RunScheduled()
 }
 
-func runScheduler(cfg *config.Config, store *db.Store) {
+// runCron is the GitHub Actions entrypoint. It is triggered once (e.g. at
+// 06:00 WIB), then for every village that has users it waits a random amount
+// of time before running the presensi for that village, sequentially:
+//
+//	trigger -> [wait 20-90m] village A -> [wait 20-90m] village B -> ...
+func runCron(cfg *config.Config) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	command := cronCommand(cfg)
+	villages := villagesWithUsers(cfg)
+	if len(villages) == 0 {
+		slog.Warn("no users configured in config.yaml, nothing to do")
+		return
+	}
+
+	// Random village order on top of the random waits.
+	rand.Shuffle(len(villages), func(i, j int) { villages[i], villages[j] = villages[j], villages[i] })
+
+	wmin, wmax := villageWaitBounds(cfg)
+	slog.Info("cron run starting",
+		"command", command,
+		"villages", strings.Join(villages, ","),
+		"wait_per_village", fmt.Sprintf("%d-%d min", wmin, wmax),
+		"dry_run", cfg.Settings.DryRun,
+	)
+
+	all := &presensi.Summary{}
+
+	for i, village := range villages {
+		wait := randomVillageWait(wmin, wmax)
+		target := time.Now().Add(wait)
+		slog.Info("waiting before next village",
+			"village", village,
+			"position", fmt.Sprintf("%d/%d", i+1, len(villages)),
+			"wait", wait.Round(time.Second).String(),
+			"start_at", target.Format("15:04:05"),
+		)
+
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			slog.Info("cron run interrupted", "village", village)
+			return
+		}
+
+		slog.Info("running village", "village", village)
+		start := time.Now()
+		summary := execute(cfg, command, village)
+
+		// Persist incrementally so partial results survive a killed job.
+		all.Results = append(all.Results, summary.Results...)
+		if err := writeResult(all); err != nil {
+			slog.Error("failed to write result.json", "error", err)
+		}
+		printSummary(summary)
+		slog.Info("village finished", "village", village, "duration", time.Since(start).Round(time.Second).String())
+	}
+
+	slog.Info("cron run completed", "villages", len(villages))
+
+	if !all.AllOK() {
+		os.Exit(1)
+	}
+}
+
+// cronCommand picks which feature the cron run executes. It can be forced
+// with the CRON_COMMAND env var (kkn, logbook or all); default is kkn.
+func cronCommand(cfg *config.Config) string {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("CRON_COMMAND"))) {
+	case "kkn", "logbook", "all":
+		return strings.ToLower(strings.TrimSpace(os.Getenv("CRON_COMMAND")))
+	default:
+		return cfg.Schedule.Command
+	}
+}
+
+// villagesWithUsers returns the locations that actually have at least one
+// user assigned (users without a location count for default_location).
+func villagesWithUsers(cfg *config.Config) []string {
+	seen := map[string]bool{}
+	var villages []string
+	for _, u := range cfg.Users {
+		loc := u.Location
+		if loc == "" {
+			loc = cfg.DefaultLocation
+		}
+		if loc == "" || seen[loc] {
+			continue
+		}
+		seen[loc] = true
+		villages = append(villages, loc)
+	}
+	sort.Strings(villages)
+	return villages
+}
+
+func villageWaitBounds(cfg *config.Config) (min, max int) {
+	min, max = cfg.Settings.VillageWaitMin, cfg.Settings.VillageWaitMax
+	if max < min {
+		min, max = max, min
+	}
+	if min < 0 {
+		min = 0
+	}
+	if max < 0 {
+		max = 0
+	}
+	return min, max
+}
+
+func randomVillageWait(min, max int) time.Duration {
+	minutes := rand.Intn(max-min+1) + min
+	return time.Duration(minutes) * time.Minute
+}
+
+func runScheduler(cfg *config.Config) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -182,7 +274,7 @@ func runScheduler(cfg *config.Config, store *db.Store) {
 				name = "kkn-" + l
 			}
 			scheduleLoop(ctx, cfg, cfg.Schedule, name, func() *presensi.Summary {
-				return execute(cfg, store, "kkn", l)
+				return execute(cfg, "kkn", l)
 			})
 		}()
 
@@ -194,7 +286,7 @@ func runScheduler(cfg *config.Config, store *db.Store) {
 				name = "logbook-" + l
 			}
 			scheduleLoop(ctx, cfg, cfg.ScheduleLogbook, name, func() *presensi.Summary {
-				return executeLogbookScheduled(cfg, store, l)
+				return executeLogbookScheduled(cfg, l)
 			})
 		}()
 	}
@@ -331,138 +423,6 @@ func startHealthServer(ctx context.Context) error {
 	)
 
 	return nil
-}
-
-func openStore(cfg *config.Config) (*db.Store, error) {
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		return nil, nil
-	}
-	return db.New(dsn, "ENCRYPTION_KEY")
-}
-
-func runDB(cfgPath string, args []string) {
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		slog.Error("failed to load config", "path", cfgPath, "error", err)
-		os.Exit(1)
-	}
-
-	store, err := openStore(cfg)
-	if err != nil {
-		slog.Error("failed to connect database", "error", err)
-		os.Exit(1)
-	}
-	defer store.Close()
-
-	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: presensi db <tambah|daftar|hapus|ubah>")
-		os.Exit(1)
-	}
-
-	switch args[0] {
-	case "tambah":
-		fmt.Print("Username: ")
-		username, _ := readLine()
-		fmt.Print("Password: ")
-		password, _ := readLine()
-		fmt.Print("Lokasi (opsional): ")
-		location, _ := readLine()
-
-		if username == "" || password == "" {
-			fmt.Fprintln(os.Stderr, "username dan password wajib diisi")
-			os.Exit(1)
-		}
-
-		if err := store.AddUser(username, password, location); err != nil {
-			slog.Error("tambah gagal", "username", username, "error", err)
-			os.Exit(1)
-		}
-		fmt.Printf("✓ ditambahkan %s\n", username)
-
-	case "daftar":
-		users, err := store.ListUsers()
-		if err != nil {
-			slog.Error("daftar gagal", "error", err)
-			os.Exit(1)
-		}
-		if len(users) == 0 {
-			fmt.Println("belum ada mahasiswa")
-			return
-		}
-		fmt.Printf("%-20s  %s\n", "USERNAME", "LOKASI")
-		for _, u := range users {
-			fmt.Printf("%-20s  %s\n", u.Username, u.Location)
-		}
-
-	case "hapus":
-		if len(args) < 2 {
-			fmt.Fprintln(os.Stderr, "usage: presensi db hapus <username>")
-			os.Exit(1)
-		}
-		if err := store.RemoveUser(args[1]); err != nil {
-			slog.Error("hapus gagal", "username", args[1], "error", err)
-			os.Exit(1)
-		}
-		fmt.Printf("✓ dihapus %s\n", args[1])
-
-	case "ubah":
-		if len(args) < 2 {
-			fmt.Fprintln(os.Stderr, "usage: presensi db ubah <username>")
-			os.Exit(1)
-		}
-		username := args[1]
-		fmt.Printf("Mengubah %s (kosongkan untuk membiarkan tetap)\n", username)
-		fmt.Print("Username baru: ")
-		newUsername, _ := readLine()
-		fmt.Print("Password baru: ")
-		password, _ := readLine()
-		fmt.Print("Lokasi baru: ")
-		location, _ := readLine()
-
-		changed := false
-		if newUsername != "" {
-			if err := store.UpdateUserUsername(username, newUsername); err != nil {
-				slog.Error("ubah username gagal", "username", username, "error", err)
-				os.Exit(1)
-			}
-			username = newUsername
-			changed = true
-		}
-		if password != "" {
-			if err := store.UpdateUserPassword(username, password); err != nil {
-				slog.Error("ubah password gagal", "username", username, "error", err)
-				os.Exit(1)
-			}
-			changed = true
-		}
-		if location != "" {
-			if err := store.UpdateUserLocation(username, location); err != nil {
-				slog.Error("ubah lokasi gagal", "username", username, "error", err)
-				os.Exit(1)
-			}
-			changed = true
-		}
-		if !changed {
-			fmt.Println("tidak ada perubahan")
-			return
-		}
-		fmt.Printf("✓ diubah %s\n", username)
-
-	default:
-		fmt.Fprintf(os.Stderr, "unknown db command: %s\n", args[0])
-		os.Exit(1)
-	}
-}
-
-var scanner = bufio.NewScanner(os.Stdin)
-
-func readLine() (string, error) {
-	scanner.Scan()
-	if err := scanner.Err(); err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(scanner.Text()), nil
 }
 
 func countResults(s *presensi.Summary) (ok, fail int) {
